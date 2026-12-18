@@ -37,104 +37,6 @@ func recordFixture(e *Engine) {
 	e.Record(&Env{Agent: "x", Status: 500, LatencyMs: 2000})
 }
 
-func specByMetric(t *testing.T, e *Engine) map[string]map[string]any {
-	t.Helper()
-	// Round-trip through JSON: the specs must be serialisable.
-	raw, err := json.Marshal(e.Specs(e.ProviderEnvs([]string{"groq"})))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var specs []map[string]any
-	if err := json.Unmarshal(raw, &specs); err != nil {
-		t.Fatal(err)
-	}
-	out := map[string]map[string]any{}
-	for _, sp := range specs {
-		meta := sp["usermeta"].(map[string]any)
-		out[meta["metric"].(string)] = sp
-	}
-	return out
-}
-
-func rowsOf(sp map[string]any) []any {
-	return sp["data"].(map[string]any)["values"].([]any)
-}
-
-func TestVegaLiteSpecs(t *testing.T) {
-	e := mustCompile(t, metricsYAML)
-	recordFixture(e)
-	specs := specByMetric(t, e)
-	if len(specs) != 4 {
-		t.Fatalf("got %d specs, want 4", len(specs))
-	}
-	for name, sp := range specs {
-		if sp["$schema"] != vegaLiteSchema {
-			t.Errorf("%s: schema = %v", name, sp["$schema"])
-		}
-	}
-
-	// counter: default hint line; one row per label combination with its count.
-	req := specs["requests_total"]
-	if req["mark"].(map[string]any)["type"] != "line" {
-		t.Errorf("counter mark = %v, want line", req["mark"])
-	}
-	rows := rowsOf(req)
-	if len(rows) != 2 {
-		t.Fatalf("counter rows = %v", rows)
-	}
-	first := rows[0].(map[string]any)
-	if first["series"] != "agent=default, status=200" || first["value"] != float64(2) {
-		t.Errorf("first counter row = %v", first)
-	}
-
-	// histogram with the default hint (band): quantile range layers.
-	lat := specs["latency_seconds"]
-	if _, ok := lat["layer"]; !ok {
-		t.Errorf("histogram band must use layers: %v", lat)
-	}
-	row := rowsOf(lat)[0].(map[string]any)
-	p10, p50, p90 := row["p10"].(float64), row["p50"].(float64), row["p90"].(float64)
-	if !(p10 <= p50 && p50 <= p90) || p90 > 2 || p10 < 0 {
-		t.Errorf("quantiles out of order or range: %v %v %v", p10, p50, p90)
-	}
-
-	// stateset: default heatmap grid, one row per series and state.
-	up := specs["provider_up"]
-	if up["mark"] != "rect" || len(rowsOf(up)) != 2 {
-		t.Errorf("stateset spec = %v", up)
-	}
-
-	// gauge with chart: bar.
-	if specs["success_ratio"]["mark"] != "bar" {
-		t.Errorf("gauge mark = %v", specs["success_ratio"]["mark"])
-	}
-}
-
-func TestHistogramHintsChangeTheChart(t *testing.T) {
-	for hint, want := range map[string]string{"heatmap": "rect", "bar": "bar", "line": "line"} {
-		e := mustCompile(t, `
-agents: {default: {}}
-metrics:
-  d:
-    type: histogram
-    chart: `+hint+`
-    selectors: ["LatencyMs / 1000.0"]
-    buckets: [1, 2]
-`)
-		e.Record(&Env{LatencyMs: 1500})
-		mark := specByMetric(t, e)["d"]["mark"]
-		if m, ok := mark.(map[string]any); ok {
-			mark = m["type"]
-		}
-		if mark != want {
-			t.Errorf("chart %s: mark = %v, want %s", hint, mark, want)
-		}
-		if n := len(rowsOf(specByMetric(t, e)["d"])); n != 3 {
-			t.Errorf("chart %s: %d bucket rows, want 3 (≤1, ≤2, +Inf)", hint, n)
-		}
-	}
-}
-
 func TestQuantileInterpolates(t *testing.T) {
 	m := &metric{buckets: []float64{1, 2}}
 	sr := seriesSnap{counts: []uint64{0, 10, 0}, n: 10}
@@ -174,10 +76,23 @@ metrics:
 	if got := e.Stats(nil).DroppedSeries; got != 2 {
 		t.Errorf("Stats dropped_series = %d, want 2", got)
 	}
-	rows := rowsOf(specByMetric(t, e)["by_provider_total"])
+	rows := seriesOf(e, "by_provider_total")
 	if len(rows) != 2 {
 		t.Errorf("guard kept %d series, want 2 (a, b): %v", len(rows), rows)
 	}
+}
+
+// statsMetrics returns the /stats document of e, keyed by metric name.
+func statsMetrics(e *Engine) map[string]StatsMetric {
+	out := map[string]StatsMetric{}
+	for _, m := range e.Stats(e.ProviderEnvs([]string{"groq"})).Metrics {
+		out[m.Name] = m
+	}
+	return out
+}
+
+func seriesOf(e *Engine, name string) []StatsSeries {
+	return statsMetrics(e)[name].Series
 }
 
 func TestFalseSelectorSkipsRecord(t *testing.T) {
@@ -190,8 +105,8 @@ metrics:
 `)
 	e.Record(&Env{Status: 200})
 	e.Record(&Env{Status: 503})
-	rows := rowsOf(specByMetric(t, e)["errors_total"])
-	if len(rows) != 1 || rows[0].(map[string]any)["value"] != float64(1) {
+	rows := seriesOf(e, "errors_total")
+	if len(rows) != 1 || rows[0].Value == nil || *rows[0].Value != 1 {
 		t.Errorf("only the 503 should count: %v", rows)
 	}
 }
@@ -203,8 +118,8 @@ func TestReloadKeepsSeriesOfUnchangedMetrics(t *testing.T) {
 	if err := e.Reload(cfg); err != nil {
 		t.Fatal(err)
 	}
-	rows := rowsOf(specByMetric(t, e)["requests_total"])
-	if len(rows) != 2 || rows[0].(map[string]any)["value"] != float64(2) {
+	rows := seriesOf(e, "requests_total")
+	if len(rows) != 2 || rows[0].Value == nil || *rows[0].Value != 2 {
 		t.Errorf("series lost on reload: %v", rows)
 	}
 }
@@ -239,10 +154,10 @@ func TestStatsJSONHasChartHints(t *testing.T) {
 func TestDefaultMetricsCompile(t *testing.T) {
 	e := MustDefaultEngine()
 	e.Record(&Env{Agent: "default", Provider: "groq", ModelID: "m", Status: 200, LatencyMs: 300, Attempts: 1})
-	specs := specByMetric(t, e)
+	metrics := statsMetrics(e)
 	for _, name := range []string{"requests_total", "request_duration_seconds", "model_request_duration_seconds",
 		"request_attempts", "fallbacks_total", "request_errors_total", "provider_success_ratio", "provider_cooldown"} {
-		if _, ok := specs[name]; !ok {
+		if _, ok := metrics[name]; !ok {
 			t.Errorf("default metrics lack %q", name)
 		}
 	}

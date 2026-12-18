@@ -210,6 +210,9 @@ func Load(path string) (*Config, error) {
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshalling config: %w", err)
 	}
+	if err := rejectRemovedOptions(v); err != nil {
+		return nil, err
+	}
 	cfg.File = v.ConfigFileUsed()
 
 	// PROXY_AUTH_TOKEN overrides proxy.auth_token, so the token can live in
@@ -385,4 +388,21 @@ func lookupEnv(key string) string {
 		return v
 	}
 	return dotenvLookup(key)
+}
+
+// rejectRemovedOptions fails loudly on options the selector engine removed.
+// Viper ignores unknown keys, so without this an old config would keep
+// starting and quietly serve different models.
+func rejectRemovedOptions(v *viper.Viper) error {
+	var removed []string
+	if v.IsSet("proxy.similar") {
+		removed = append(removed, "proxy.similar (model_family): remove it and write a selector on Family")
+	}
+	if v.IsSet("proxy.strategy_overrides.long_context") {
+		removed = append(removed, "proxy.strategy_overrides.long_context (small_prompt_*): remove it and write a selector")
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	return fmt.Errorf("config uses removed options:\n  - %s", strings.Join(removed, "\n  - "))
 }

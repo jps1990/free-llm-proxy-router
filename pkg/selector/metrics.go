@@ -5,6 +5,7 @@ import (
 	"math"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -449,4 +450,43 @@ func (e *Engine) Stats(scrape []Env) Stats {
 		out.Metrics = append(out.Metrics, sm)
 	}
 	return out
+}
+
+// fmtFloat renders a bucket bound or value for JSON output.
+func fmtFloat(v float64) string {
+	switch {
+	case math.IsInf(v, 1):
+		return "+Inf"
+	case math.IsInf(v, -1):
+		return "-Inf"
+	case math.IsNaN(v):
+		return "NaN"
+	}
+	return strconv.FormatFloat(v, 'g', -1, 64)
+}
+
+// quantile estimates the q-quantile of a histogram by linear interpolation.
+func quantile(m *metric, sr seriesSnap, q float64) float64 {
+	if sr.n == 0 || len(m.buckets) == 0 {
+		return 0
+	}
+	last := m.buckets[len(m.buckets)-1]
+	target := q * float64(sr.n)
+	var cum float64
+	for i, c := range sr.counts {
+		prev := cum
+		cum += float64(c)
+		if c == 0 || cum < target {
+			continue
+		}
+		if i >= len(m.buckets) {
+			return last
+		}
+		lo := 0.0
+		if i > 0 {
+			lo = m.buckets[i-1]
+		}
+		return lo + (m.buckets[i]-lo)*(target-prev)/float64(c)
+	}
+	return last
 }

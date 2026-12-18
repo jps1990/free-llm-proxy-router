@@ -52,10 +52,8 @@ proxy:
     # long_context ranks largest context window first. Its old
     # small_prompt_* knobs are gone; write a selector for that policy.
 
-  # Ignored since the selector engine: the "similar" preset ranks neutrally.
-  # Write a selector on Family instead (see the selectors: example at the end).
-  similar:
-    model_family: "llama-3.1-70b"
+  # "similar" no longer takes a model_family: write a selector on Family instead
+  # (see the selectors: example at the end).
 
   # Filters drop models that cannot serve a request BEFORE the strategy ranks
   # the rest. They are checked at startup and on reload: a typo stops the
