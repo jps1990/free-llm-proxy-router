@@ -1,6 +1,8 @@
 package audit
 
 import (
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -47,6 +49,11 @@ func CollectPaths(root string, maxFiles int) ([]string, error) {
 		if !includeExt[ext] {
 			return nil
 		}
+		// Never follow symlinks: a link named like a source file could point
+		// outside root and leak its contents to the models.
+		if !d.Type().IsRegular() {
+			return nil
+		}
 		info, err := d.Info()
 		if err != nil || info.Size() > defaultMaxFileBytes {
 			return nil
@@ -71,12 +78,38 @@ func ReadSnippet(root, rel string, maxBytes int) (string, error) {
 	if maxBytes <= 0 {
 		maxBytes = 24 * 1024
 	}
-	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	if !filepath.IsLocal(filepath.FromSlash(rel)) {
+		return "", fmt.Errorf("path %q escapes the audit root", rel)
+	}
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	// Lstat refuses a symlink at the final component; EvalSymlinks catches
+	// links in any parent directory by checking the real location stays in root.
+	linfo, err := os.Lstat(full)
 	if err != nil {
 		return "", err
 	}
-	if len(data) > maxBytes {
-		data = data[:maxBytes]
+	if !linfo.Mode().IsRegular() {
+		return "", fmt.Errorf("path %q is not a regular file", rel)
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	realFile, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return "", err
+	}
+	if inside, err := filepath.Rel(realRoot, realFile); err != nil || !filepath.IsLocal(inside) {
+		return "", fmt.Errorf("path %q resolves outside the audit root", rel)
+	}
+	f, err := os.Open(realFile)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)))
+	if err != nil {
+		return "", err
 	}
 	return string(data), nil
 }
