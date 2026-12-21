@@ -6,26 +6,75 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
 var skipDir = map[string]bool{
 	".git": true, "node_modules": true, "bin": true, "dist": true,
 	"target": true, ".tauri": true, "vendor": true,
+	".expo": true, ".next": true, ".nuxt": true, ".turbo": true,
+	"build": true, "out": true, "coverage": true, "audit-reports": true,
+	".claude": true, "Pods": true, ".gradle": true,
+}
+
+var skipFile = map[string]bool{
+	"package-lock.json": true,
+	"pnpm-lock.yaml":    true,
+	"yarn.lock":         true,
+	"bun.lockb":         true,
+	"go.sum":            true,
+	"cargo.lock":        true,
 }
 
 var includeExt = map[string]bool{
-	".go": true, ".rs": true, ".js": true, ".ts": true, ".yaml": true, ".yml": true,
-	".sh": true, ".html": true, ".css": true, ".json": true, ".md": true, ".toml": true,
+	".go": true, ".rs": true, ".js": true, ".jsx": true, ".ts": true, ".tsx": true,
+	".mjs": true, ".cjs": true, ".yaml": true, ".yml": true, ".sh": true,
+	".html": true, ".css": true, ".json": true, ".md": true, ".toml": true,
+	".sql": true, ".prisma": true, ".graphql": true, ".gql": true, ".py": true,
+}
+
+var includeExactFile = map[string]bool{
+	".env.example":        true,
+	".env.sample":         true,
+	"dockerfile":          true,
+	"docker-compose.yml":  true,
+	"docker-compose.yaml": true,
+	"vercel.json":         true,
+	"netlify.toml":        true,
+}
+
+var highPriorityExact = map[string]int{
+	"app.json":            100,
+	"app.config.js":       100,
+	"app.config.ts":       100,
+	"eas.json":            95,
+	"package.json":        90,
+	".env.example":        95,
+	".env.sample":         90,
+	"dockerfile":          85,
+	"docker-compose.yml":  85,
+	"docker-compose.yaml": 85,
+	"vercel.json":         85,
+	"netlify.toml":        85,
+}
+
+var priorityKeywords = []string{
+	"auth", "login", "session", "token", "jwt", "oauth",
+	"supabase", "firebase", "rls", "policy", "schema",
+	"security", "crypto", "secret", "storage", "secure",
+	"middleware", "api", "route", "_layout", "config", "server", "proxy",
 }
 
 const defaultMaxFileBytes = 80 * 1024
 
-// CollectPaths walks root and returns relative paths worth sending to the models.
+// CollectPaths walks root and returns relative paths worth sending to the models,
+// ranked so high-signal security/config/auth files appear first.
 func CollectPaths(root string, maxFiles int) ([]string, error) {
 	if maxFiles <= 0 {
 		maxFiles = 50
 	}
+	const hardWalkLimit = 2000
 	var paths []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -42,11 +91,17 @@ func CollectPaths(root string, maxFiles int) ([]string, error) {
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
-		if strings.HasPrefix(rel, "configs/catalog.json") {
+		lowerRel := strings.ToLower(rel)
+		base := strings.ToLower(filepath.Base(rel))
+
+		if strings.HasPrefix(lowerRel, "configs/catalog") && strings.HasSuffix(lowerRel, ".json") {
+			return nil
+		}
+		if skipFile[base] || strings.HasSuffix(base, ".min.js") || strings.HasSuffix(base, ".min.css") || strings.HasSuffix(base, ".map") {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(rel))
-		if !includeExt[ext] {
+		if !includeExt[ext] && !includeExactFile[base] {
 			return nil
 		}
 		// Never follow symlinks: a link named like a source file could point
@@ -59,7 +114,7 @@ func CollectPaths(root string, maxFiles int) ([]string, error) {
 			return nil
 		}
 		paths = append(paths, rel)
-		if len(paths) >= maxFiles*4 {
+		if len(paths) >= hardWalkLimit {
 			return fs.SkipAll
 		}
 		return nil
@@ -67,10 +122,41 @@ func CollectPaths(root string, maxFiles int) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(paths) > maxFiles*4 {
-		paths = paths[:maxFiles*4]
+
+	sort.SliceStable(paths, func(i, j int) bool {
+		si, sj := priorityScore(paths[i]), priorityScore(paths[j])
+		if si != sj {
+			return si > sj
+		}
+		return paths[i] < paths[j]
+	})
+
+	limit := maxFiles * 4
+	if len(paths) > limit {
+		paths = paths[:limit]
 	}
 	return paths, nil
+}
+
+func priorityScore(rel string) int {
+	lower := strings.ToLower(rel)
+	base := strings.ToLower(filepath.Base(rel))
+	score := highPriorityExact[base]
+	for _, kw := range priorityKeywords {
+		if strings.Contains(lower, kw) {
+			score += 20
+		}
+	}
+	ext := strings.ToLower(filepath.Ext(lower))
+	switch ext {
+	case ".sql", ".prisma":
+		score += 25
+	case ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".py":
+		score += 10
+	case ".md":
+		score -= 10
+	}
+	return score
 }
 
 // ReadSnippet reads up to maxBytes from a file under root.
