@@ -10,7 +10,7 @@
 [![CI](https://github.com/kaiser-data/free-llm-proxy-router/actions/workflows/ci.yml/badge.svg)](https://github.com/kaiser-data/free-llm-proxy-router/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/kaiser-data/free-llm-proxy-router?color=2f7a4b)](https://github.com/kaiser-data/free-llm-proxy-router/releases/latest)
 [![Go](https://img.shields.io/badge/Go-1.23+-00ADD8?logo=go&logoColor=white)](go.mod)
-[![tests](https://img.shields.io/badge/tests-184%20passing-2f7a4b)](.github/workflows/ci.yml)
+[![tests](https://img.shields.io/badge/tests-236%20passing-2f7a4b)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 [**Free model list**](FREE_MODELS.md) · [Why this one](#why-this-one) · [What's new](#whats-new) · [Install](#install) · [PicoClaw & small boards](#run-it-beside-picoclaw-on-a-10-board) · [Strategies](#pick-a-strategy) · [How it works](#how-it-works) · [Limits](#honest-limits)
@@ -49,7 +49,7 @@ Small enough to live on a $10 board next to your agent, fast enough that you nev
 | **A 429 adds under a millisecond** | The next free model answers and your tool sees a normal `200` ([benchmark](#what-failover-costs-you)). |
 | **458 free models from 15 providers** | Found by scanning the providers' own model APIs, [rescanned every week](FREE_MODELS.md). No hand-kept list that goes stale. |
 | **Official free tiers only** | The API keys providers hand out. No OAuth tricks, no reused consumer sessions, no credit card. |
-| **About 9.6k lines of Go** | Readable in an afternoon. 184 tests, all run under the race detector in CI. |
+| **About 33k lines of Go** | Readable in an afternoon. 236 tests, all run under the race detector in CI. |
 
 ## The idea
 
@@ -94,7 +94,7 @@ LiteLLM and [OmniRoute](https://github.com/diegosouzapw/OmniRoute) are great whe
 | Install | one static binary, about 10 MB | Node or Python runtime, Docker, often a database |
 | Scope | **free tiers only**: official, recharging, no card | paid, free and subscription logins |
 | Terms of service | official API keys only, no OAuth or session reuse | some route through consumer subscriptions |
-| Code you have to trust | about 9.6k lines of Go (tests not counted), readable in an afternoon | very large codebases |
+| Code you have to trust | about 33k lines of Go (tests not counted), readable in an afternoon | very large codebases |
 | Free-model catalog | discovered from the providers' model APIs, [refreshed weekly](FREE_MODELS.md) | curated lists |
 | Runs on | laptop, Raspberry Pi (Zero included), RISC-V boards, NAS, $4 VPS, CI runner | servers |
 
@@ -444,7 +444,7 @@ configs/            bundled config and the free-model catalog
 ## Development
 
 ```bash
-go test -race ./...    # 184 tests
+go test -race ./...    # 236 tests
 go vet ./...
 make build
 ```
