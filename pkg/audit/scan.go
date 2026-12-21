@@ -110,9 +110,15 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 
 	allRoles, err := LoadSkills(opt.SkillsDir)
 	if err != nil {
-		return res, fmt.Errorf("load skills: %w", err)
+		err = fmt.Errorf("load skills: %w", err)
+		emit(ProgressEvent{Type: "error", Message: err.Error()})
+		return res, err
 	}
-	roles := filterRolesFrom(allRoles, opt.Roles)
+	roles, err := filterRolesFrom(allRoles, opt.Roles)
+	if err != nil {
+		emit(ProgressEvent{Type: "error", Message: err.Error()})
+		return res, err
+	}
 
 	// Apply heavy-model skip and per-role overrides before preflight.
 	var activeRoles []Role
@@ -132,13 +138,17 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 		activeRoles = append(activeRoles, r)
 	}
 	if len(activeRoles) == 0 {
-		return res, fmt.Errorf("no audit roles selected after filtering")
+		err = fmt.Errorf("no audit roles selected after filtering")
+		emit(ProgressEvent{Type: "error", Message: err.Error()})
+		return res, err
 	}
 
 	// Preflight proxy health.
 	cli := NewClient(opt.ProxyURL)
 	if err := cli.Healthy(ctx); err != nil {
-		return res, fmt.Errorf("audit proxy not reachable at %s: %w (run: free-llm-proxy audit start)", opt.ProxyURL, err)
+		err = fmt.Errorf("audit proxy not reachable at %s: %w (run: free-llm-proxy audit start)", opt.ProxyURL, err)
+		emit(ProgressEvent{Type: "error", Message: err.Error()})
+		return res, err
 	}
 
 	// Preflight Ollama installed models & RAM headroom when using Ollama.
@@ -147,7 +157,9 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 		ollama = NewOllamaClient(opt.OllamaURL)
 		tags, err := ollama.Tags(ctx)
 		if err != nil {
-			return res, fmt.Errorf("ollama unreachable at %s: %w (start Ollama or pass --skip-ollama)", ollama.BaseURL, err)
+			err = fmt.Errorf("ollama unreachable at %s: %w (start Ollama or pass --skip-ollama)", ollama.BaseURL, err)
+			emit(ProgressEvent{Type: "error", Message: err.Error()})
+			return res, err
 		}
 		availRAM := AvailableRAMBytes()
 		var missing []string
@@ -172,7 +184,9 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 			for _, m := range missing {
 				cmds = append(cmds, "ollama pull "+m)
 			}
-			return res, fmt.Errorf("modèles Ollama manquants: %s — installez-les avec: %s", strings.Join(missing, ", "), strings.Join(cmds, " && "))
+			err = fmt.Errorf("modèles Ollama manquants: %s — installez-les avec: %s", strings.Join(missing, ", "), strings.Join(cmds, " && "))
+			emit(ProgressEvent{Type: "error", Message: err.Error()})
+			return res, err
 		}
 		emit(ProgressEvent{Type: "preflight", Message: fmt.Sprintf("Ollama prêt (%d rôles sélectionnés)", len(activeRoles))})
 	} else {
@@ -398,6 +412,11 @@ func executeRole(
 	if budget <= 2000 {
 		budget = 8000
 	}
+	// Reserve space for the skill's system prompt so system + user stay inside budget.
+	budget -= len(role.SystemBrief) + 256
+	if budget < 2000 {
+		budget = 2000
+	}
 
 	switch role.Mode {
 	case "manifest":
@@ -525,13 +544,19 @@ func trimTo(s string, max int) string {
 	return s[:max] + "\n… [tronqué]\n"
 }
 
-func filterRolesFrom(all []Role, want []string) []Role {
+func filterRolesFrom(all []Role, want []string) ([]Role, error) {
 	if len(want) == 0 {
-		return all
+		return all, nil
 	}
 	set := make(map[string]bool, len(want))
 	for _, id := range want {
-		set[strings.TrimSpace(id)] = true
+		trimmed := strings.TrimSpace(id)
+		if trimmed != "" {
+			set[trimmed] = true
+		}
+	}
+	if len(set) == 0 {
+		return all, nil
 	}
 	var out []Role
 	for _, r := range all {
@@ -540,9 +565,9 @@ func filterRolesFrom(all []Role, want []string) []Role {
 		}
 	}
 	if len(out) == 0 {
-		return all
+		return nil, fmt.Errorf("unknown audit role(s): %s", strings.Join(want, ", "))
 	}
-	return out
+	return out, nil
 }
 
 // pickPathsFromTriage prefers paths mentioned in the triage model output.

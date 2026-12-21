@@ -370,3 +370,73 @@ func TestRun_SkipHeavyAndModelOverrides(t *testing.T) {
 		t.Fatal("expected warning noting heavy role was skipped")
 	}
 }
+
+func TestRun_RejectsUnknownRoles(t *testing.T) {
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"status":"ok"}`)
+	}))
+	defer proxy.Close()
+
+	repo := makeTempExpoRepo(t, map[string]string{"src/app.tsx": "export default 1;"})
+	_, err := Run(context.Background(), ScanOptions{
+		Root:          repo,
+		ProxyURL:      proxy.URL,
+		SkipOllama:    true,
+		Roles:         []string{"nonexistent-role"},
+		OutDir:        t.TempDir(),
+		PassiveChecks: false,
+	})
+	if err == nil {
+		t.Fatal("expected error for unknown role name, got nil")
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "unknown") {
+		t.Fatalf("error = %q, want unknown role message", err.Error())
+	}
+}
+
+func TestRun_SubtractsSystemPromptFromContextBudget(t *testing.T) {
+	var maxUserLen int
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			io.WriteString(w, `{"status":"ok"}`)
+			return
+		}
+		var req struct {
+			Messages []chatMessage `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		total := len(req.Messages[0].Content) + len(req.Messages[1].Content)
+		if total > maxUserLen {
+			maxUserLen = total
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer proxy.Close()
+
+	files := map[string]string{
+		"src/a.tsx": strings.Repeat("const a = 1;\n", 300),
+		"src/b.tsx": strings.Repeat("const b = 2;\n", 300),
+	}
+	repo := makeTempExpoRepo(t, files)
+	bigSystem := strings.Repeat("S", 2500)
+	skillsDir := makeTempSkills(t, []Role{
+		{ID: "sast", Agent: "audit-sast", Model: "m1", Title: "SAST", Order: 1, Mode: "batched_code", ContextBudgetChars: 6000, MaxOutputTokens: 512, SystemBrief: bigSystem},
+	})
+
+	_, err := Run(context.Background(), ScanOptions{
+		Root:          repo,
+		ProxyURL:      proxy.URL,
+		SkipOllama:    true,
+		SkillsDir:     skillsDir,
+		OutDir:        t.TempDir(),
+		PassiveChecks: false,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if maxUserLen > 6200 {
+		t.Fatalf("combined system+user length = %d, exceeded 6000 context budget", maxUserLen)
+	}
+}
+

@@ -1,11 +1,14 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 use tauri::State;
 use tauri_plugin_opener::OpenerExt;
 
@@ -29,6 +32,7 @@ pub struct AuditScanStatus {
 pub struct AuditScan {
     child: Arc<Mutex<Option<Child>>>,
     status: Arc<Mutex<AuditScanStatus>>,
+    stopped: Arc<AtomicBool>,
 }
 
 impl Default for AuditScan {
@@ -36,6 +40,7 @@ impl Default for AuditScan {
         Self {
             child: Arc::new(Mutex::new(None)),
             status: Arc::new(Mutex::new(AuditScanStatus::default())),
+            stopped: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -47,12 +52,47 @@ pub struct RepoEntry {
     pub kind: String,
 }
 
+#[derive(Deserialize)]
+struct ProgressEvent {
+    #[serde(rename = "type", default)]
+    ev_type: String,
+    #[serde(default)]
+    role: String,
+    #[serde(default)]
+    batch: u32,
+    #[serde(default)]
+    total_batches: u32,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    run_dir: String,
+    #[serde(default)]
+    report_path: String,
+}
+
+fn terminate_gracefully(child: &mut Child, grace: Duration) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status();
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl AuditRouter {
     pub fn stop(&self) -> Result<(), String> {
         let mut slot = self.0.lock().map_err(|_| "Audit router state unavailable.")?;
         if let Some(mut child) = slot.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_gracefully(&mut child, Duration::from_millis(600));
         }
         Ok(())
     }
@@ -60,10 +100,10 @@ impl AuditRouter {
 
 impl AuditScan {
     pub fn stop(&self) -> Result<(), String> {
+        self.stopped.store(true, Ordering::SeqCst);
         let mut slot = self.child.lock().map_err(|_| "Audit scan state unavailable.")?;
         if let Some(mut child) = slot.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_gracefully(&mut child, Duration::from_millis(800));
         }
         if let Ok(mut st) = self.status.lock() {
             st.running = false;
@@ -191,6 +231,10 @@ pub async fn audit_router(
             state.stop()?;
         }
         "start" => {
+            let data = super::data_dir()?;
+            fs::create_dir_all(&data).map_err(|e| format!("Could not create config folder: {e}"))?;
+            let log_path = data.join("audit-router.log");
+
             let mut slot = state.0.lock().map_err(|_| "Audit router state unavailable.")?;
             let alive = match slot.as_mut() {
                 Some(child) => match child.try_wait() {
@@ -203,19 +247,47 @@ pub async fn audit_router(
                 None => false,
             };
             if !alive {
+                let log_file = OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(&log_path)
+                    .map_err(|e| format!("Could not open audit router log: {e}"))?;
+                let stderr_file = log_file
+                    .try_clone()
+                    .map_err(|e| format!("Could not clone audit router log handle: {e}"))?;
+
                 let mut cmd = super::proxy_command(&app)?;
                 cmd.args(["audit", "start", "--port", &port.to_string()])
                     .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
+                    .stdout(Stdio::from(log_file))
+                    .stderr(Stdio::from(stderr_file));
                 let child = cmd
                     .spawn()
                     .map_err(|e| format!("Could not start the audit router: {e}"))?;
                 *slot = Some(child);
             }
-            drop(slot);
-            // Brief settle pause so /health answers on the status query below.
-            thread::sleep(std::time::Duration::from_millis(350));
+
+            // Poll up to 2s for either TCP readiness or immediate startup failure.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if let Some(child) = slot.as_mut() {
+                    if let Ok(Some(exit)) = child.try_wait() {
+                        *slot = None;
+                        let detail = fs::read_to_string(&log_path).unwrap_or_default();
+                        let last = detail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+                        return Err(if last.is_empty() {
+                            format!("Audit router exited immediately ({exit}).")
+                        } else {
+                            format!("Audit router failed to start: {last}")
+                        });
+                    }
+                }
+                if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
         }
         "status" => {
             let mut slot = state.0.lock().map_err(|_| "Audit router state unavailable.")?;
@@ -312,6 +384,8 @@ pub fn audit_scan(
         *child_slot = None;
     }
 
+    state.stopped.store(false, Ordering::SeqCst);
+
     let out_dir = audit_reports_dir()?;
     let mut cmd = super::proxy_command(&app)?;
     cmd.args([
@@ -385,9 +459,10 @@ pub fn audit_scan(
 
     let status_ref = Arc::clone(&state.status);
     let child_ref = Arc::clone(&state.child);
+    let stopped_ref = Arc::clone(&state.stopped);
 
     let err_lines = Arc::new(Mutex::new(Vec::<String>::new()));
-    if let Some(se) = stderr {
+    let stderr_handle = stderr.map(|se| {
         let err_buf = Arc::clone(&err_lines);
         thread::spawn(move || {
             for line in BufReader::new(se).lines().map_while(Result::ok) {
@@ -402,14 +477,17 @@ pub fn audit_scan(
                     }
                 }
             }
-        });
-    }
+        })
+    });
 
     thread::spawn(move || {
         if let Some(so) = stdout {
             for line in BufReader::new(so).lines().map_while(Result::ok) {
                 apply_progress_line(&status_ref, &line);
             }
+        }
+        if let Some(h) = stderr_handle {
+            let _ = h.join();
         }
         let exit_ok = {
             if let Ok(mut slot) = child_ref.lock() {
@@ -422,12 +500,17 @@ pub fn audit_scan(
                 false
             }
         };
+        let was_stopped = stopped_ref.load(Ordering::SeqCst);
         if let Ok(mut st) = status_ref.lock() {
             st.running = false;
-            if !exit_ok && st.error.is_empty() {
+            if !was_stopped && !exit_ok && st.error.is_empty() {
                 if let Ok(errs) = err_lines.lock() {
-                    if let Some(last) = errs.last() {
-                        st.error = last.clone();
+                    if let Some(err_line) = errs
+                        .iter()
+                        .find(|l| l.starts_with("Error:"))
+                        .or_else(|| errs.first())
+                    {
+                        st.error = err_line.trim_start_matches("Error:").trim().to_string();
                     }
                 }
             }
@@ -446,79 +529,42 @@ pub fn open_local_path(app: tauri::AppHandle, path: String) -> Result<(), String
         .map_err(|e| format!("Could not open report: {e}"))
 }
 
-fn json_str_field(line: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\":\"");
-    let start = line.find(&needle)? + needle.len();
-    let bytes = line.as_bytes();
-    let mut out = String::new();
-    let mut i = start;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' if i + 1 < bytes.len() => {
-                i += 1;
-                match bytes[i] {
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    c => out.push(c as char),
-                }
-            }
-            b'"' => return Some(out),
-            c => out.push(c as char),
-        }
-        i += 1;
-    }
-    None
-}
-
-fn json_u32_field(line: &str, key: &str) -> Option<u32> {
-    let needle = format!("\"{key}\":");
-    let start = line.find(&needle)? + needle.len();
-    let rest = &line[start..];
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().ok()
-}
-
 fn apply_progress_line(status_ref: &Arc<Mutex<AuditScanStatus>>, line: &str) {
+    let Ok(ev) = serde_json::from_str::<ProgressEvent>(line) else {
+        return;
+    };
     let Ok(mut st) = status_ref.lock() else {
         return;
     };
-    let ev_type = json_str_field(line, "type").unwrap_or_default();
-    let role = json_str_field(line, "role").unwrap_or_default();
-    let msg = json_str_field(line, "message").unwrap_or_default();
-    if let Some(rd) = json_str_field(line, "run_dir") {
-        if !rd.is_empty() {
-            st.run_dir = rd;
-        }
+    if !ev.run_dir.is_empty() {
+        st.run_dir = ev.run_dir;
     }
-    if let Some(rp) = json_str_field(line, "report_path") {
-        if !rp.is_empty() {
-            st.report_path = rp;
-        }
+    if !ev.report_path.is_empty() {
+        st.report_path = ev.report_path;
     }
-    match ev_type.as_str() {
+    match ev.ev_type.as_str() {
         "role_start" => {
-            st.current_role = role.clone();
+            st.current_role = ev.role.clone();
             st.batch = 1;
             st.total_batches = 1;
         }
         "batch_start" => {
-            st.current_role = role.clone();
-            st.batch = json_u32_field(line, "batch").unwrap_or(1);
-            st.total_batches = json_u32_field(line, "total_batches").unwrap_or(1);
+            st.current_role = ev.role.clone();
+            st.batch = if ev.batch > 0 { ev.batch } else { 1 };
+            st.total_batches = if ev.total_batches > 0 { ev.total_batches } else { 1 };
         }
         "role_done" => {
-            if !role.is_empty() && !st.completed_roles.contains(&role) {
-                st.completed_roles.push(role.clone());
+            if !ev.role.is_empty() && !st.completed_roles.contains(&ev.role) {
+                st.completed_roles.push(ev.role.clone());
             }
         }
         "role_skipped" => {
-            if !role.is_empty() && !st.skipped_roles.contains(&role) {
-                st.skipped_roles.push(role.clone());
+            if !ev.role.is_empty() && !st.skipped_roles.contains(&ev.role) {
+                st.skipped_roles.push(ev.role.clone());
             }
         }
         "error" => {
-            st.error = msg.clone();
+            st.error = ev.message.clone();
         }
         "done" => {
             st.current_role.clear();
@@ -526,11 +572,11 @@ fn apply_progress_line(status_ref: &Arc<Mutex<AuditScanStatus>>, line: &str) {
         }
         _ => {}
     }
-    if !msg.is_empty() {
-        let entry = if role.is_empty() {
-            msg
+    if !ev.message.is_empty() {
+        let entry = if ev.role.is_empty() {
+            ev.message
         } else {
-            format!("[{role}] {msg}")
+            format!("[{}] {}", ev.role, ev.message)
         };
         st.logs.push(entry);
         if st.logs.len() > 60 {
@@ -543,10 +589,10 @@ fn apply_progress_line(status_ref: &Arc<Mutex<AuditScanStatus>>, line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
 
     fn temp_dir(prefix: &str) -> PathBuf {
-        let nanos = SystemTime::now()
+        let nanos = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
@@ -601,5 +647,22 @@ mod tests {
         assert_eq!(detect_repo_kind(&other), "other");
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_progress_parsing_preserves_utf8_and_ignores_embedded_keys() {
+        let status = Arc::new(Mutex::new(AuditScanStatus::default()));
+        let line = r#"{"type":"batch_start","role":"sast","batch":2,"total_batches":3,"message":"Revue statique — lot 2/3 (Exécution avec \"role\":\"fake\")","run_dir":"/tmp/étoile"}"#;
+        apply_progress_line(&status, line);
+        let st = status.lock().unwrap();
+        assert_eq!(st.current_role, "sast");
+        assert_eq!(st.batch, 2);
+        assert_eq!(st.total_batches, 3);
+        assert_eq!(st.run_dir, "/tmp/étoile");
+        assert!(
+            st.logs[0].contains("Revue statique — lot 2/3 (Exécution"),
+            "UTF-8 corrupted in log: {:?}",
+            st.logs
+        );
     }
 }

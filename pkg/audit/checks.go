@@ -394,10 +394,25 @@ func runLocalSemgrep(ctx context.Context, root string) string {
 	if err != nil {
 		return ""
 	}
-	out, _ := runBoundedCmd(ctx, root, 60*time.Second, bin, "scan", "--config", "auto", "--quiet", "--metrics=off", root)
-	s := strings.TrimSpace(string(out))
-	if s == "" {
+	// Stay strictly offline: only run when the repo provides local Semgrep rules.
+	var localCfg string
+	for _, candidate := range []string{".semgrep.yml", ".semgrep.yaml", ".semgrep"} {
+		p := filepath.Join(root, candidate)
+		if _, statErr := os.Stat(p); statErr == nil {
+			localCfg = p
+			break
+		}
+	}
+	if localCfg == "" {
 		return ""
+	}
+	out, err := runBoundedCmd(ctx, root, 60*time.Second, bin, "scan", "--config", localCfg, "--quiet", "--metrics=off", root)
+	s := strings.TrimSpace(string(out))
+	if err != nil && s == "" {
+		return ""
+	}
+	if s == "" {
+		return "OK (0 alerte Semgrep locale)"
 	}
 	return capLines(s, 30)
 }
@@ -407,12 +422,34 @@ func runLocalGitleaks(ctx context.Context, root string) string {
 	if err != nil {
 		return ""
 	}
-	out, _ := runBoundedCmd(ctx, root, 45*time.Second, bin, "detect", "--source", root, "--no-git", "--redact")
-	s := strings.TrimSpace(string(out))
-	if s == "" {
+	cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, bin, "detect", "--source", root, "--no-git", "--redact", "--no-banner", "--log-level", "error", "--report-format", "json", "--report-path", "-")
+	cmd.Dir = root
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = io.Discard
+	err = cmd.Run()
+	if err == nil {
+		return "OK (aucun secret détecté)"
+	}
+	var leaks []struct {
+		RuleID    string `json:"RuleID"`
+		File      string `json:"File"`
+		StartLine int    `json:"StartLine"`
+	}
+	if jerr := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &leaks); jerr != nil || len(leaks) == 0 {
 		return ""
 	}
-	return capLines(s, 25)
+	var lines []string
+	for i, l := range leaks {
+		if i >= 20 {
+			lines = append(lines, fmt.Sprintf("… (+%d autres détections)", len(leaks)-20))
+			break
+		}
+		lines = append(lines, fmt.Sprintf("%s:%d [%s] (valeur masquée)", l.File, l.StartLine, l.RuleID))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func capLines(s string, maxLines int) string {

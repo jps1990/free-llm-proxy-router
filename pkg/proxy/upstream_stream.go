@@ -35,6 +35,9 @@ func (s *upstreamStream) Close() {
 
 func (s *upstreamStream) onClose(f func()) { s.closers = append(s.closers, f) }
 
+// onCloseLast schedules f to run after all other closers (Close runs LIFO).
+func (s *upstreamStream) onCloseLast(f func()) { s.closers = append([]func(){f}, s.closers...) }
+
 // maxStreamPrefix bounds what is buffered while waiting for the first content
 // chunk (a reasoning model can think for a while). Past it the stream is
 // committed anyway: the client gets its bytes, the chain gives up fallback.

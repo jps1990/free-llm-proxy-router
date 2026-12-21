@@ -234,3 +234,46 @@ func TestSingleModelOllama_RespectsContextCancelWhileWaiting(t *testing.T) {
 		t.Fatalf("status = %d, want 504/502 on cancelled wait; body=%s", rec2.Code, rec2.Body.String())
 	}
 }
+
+func TestStrictAgents_MissingCatalogModelReturns404(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("upstream must not be called when strict agent model is missing from catalog")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	s := newAuditTestServer(upstream.URL, true, false)
+	cfg := s.config()
+	cfg.Proxy.Agents["audit-broken"] = config.AgentProfile{Model: "ollama-local/missing-model"}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"audit-broken","messages":[{"role":"user","content":"hi"}]}`))
+	s.handleChatCompletions(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404; body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "missing-model") {
+		t.Fatalf("body = %q, want missing-model detail", rec.Body.String())
+	}
+}
+
+func TestSingleModelOllama_StreamReleasesGateAfterStreamClose(t *testing.T) {
+	var order []string
+	var mu sync.Mutex
+	record := func(s string) {
+		mu.Lock()
+		order = append(order, s)
+		mu.Unlock()
+	}
+
+	st := &upstreamStream{}
+	st.onClose(func() { record("close_body") })
+	st.onCloseLast(func() { record("release_gate") })
+	st.Close()
+
+	if len(order) != 2 || order[0] != "close_body" || order[1] != "release_gate" {
+		t.Fatalf("close order = %v, want [close_body release_gate]", order)
+	}
+}
+

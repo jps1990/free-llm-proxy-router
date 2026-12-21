@@ -389,9 +389,14 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		// token estimate, filters), not only the body sent upstream.
 		req.readFields()
 		// Redirect routing: specific model takes precedence over strategy.
-		// A pinned model that has left the free catalog falls back to the
-		// profile's strategy rather than failing every request.
+		// Under strict_agents, a missing pinned model fails loudly instead of
+		// silently substituting another model via the strategy chain.
 		if profile.Model != "" && !catalogHasModel(snap.cat, profile.Model) {
+			if cfg.Proxy.StrictAgents {
+				writeError(w, http.StatusNotFound, "invalid_request_error", "model_not_found",
+					fmt.Sprintf("strict agent profile %q: pinned model %q not found in free catalog", req.Model, profile.Model))
+				return
+			}
 			log.Printf("agent profile %q: pinned model %q not in free catalog — using strategy instead", req.Model, profile.Model)
 			profile.Model = ""
 		}
@@ -521,7 +526,7 @@ func (s *Server) serveDirectModel(w http.ResponseWriter, r *http.Request, conf *
 			resp := res.resp
 			if resp.stream != nil {
 				if releaseGate != nil {
-					resp.stream.onClose(releaseGate)
+					resp.stream.onCloseLast(releaseGate)
 				}
 				writeUpstreamStream(w, resp)
 				return

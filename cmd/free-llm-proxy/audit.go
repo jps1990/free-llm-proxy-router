@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -32,31 +31,26 @@ func auditCommand() *cobra.Command {
 }
 
 func auditStartCommand() *cobra.Command {
-	var port int
+	var auditPort int
 	var cfgPath string
 	start := &cobra.Command{
-		Use:   "start",
-		Short: "Start the audit router on 127.0.0.1 (Ollama-only, default port 8090)",
+		Use:          "start",
+		Short:        "Start the audit router on 127.0.0.1 (Ollama-only, default port 8090)",
+		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cfgPath == "" {
 				cfgPath = config.FindDataFile("config.audit-local.yaml", "")
 			}
-			argv := []string{"-c", cfgPath}
-			if port > 0 {
-				argv = append(argv, "-p", fmt.Sprintf("%d", port))
+			// Run in-process so signals/kill from CLI or Tauri terminate the
+			// listener directly without leaving an orphaned grandchild process.
+			cfgFile = cfgPath
+			if auditPort > 0 {
+				port = auditPort
 			}
-			bin, err := os.Executable()
-			if err != nil {
-				return err
-			}
-			c := exec.Command(bin, argv...)
-			c.Stdout = os.Stdout
-			c.Stderr = os.Stderr
-			c.Stdin = os.Stdin
-			return c.Run()
+			return runProxy(cmd, nil)
 		},
 	}
-	start.Flags().IntVar(&port, "port", 8090, "listen port")
+	start.Flags().IntVar(&auditPort, "port", 8090, "listen port")
 	start.Flags().StringVar(&cfgPath, "config", "", "audit config file (default: configs/config.audit-local.yaml)")
 	return start
 }
@@ -268,8 +262,9 @@ func auditScanCommand() *cobra.Command {
 	var roles, overridesRaw []string
 	var noPassiveChecks, skipHeavy, skipOllama, jsonProgress bool
 	scan := &cobra.Command{
-		Use:   "scan",
-		Short: "Run sequential multi-model defensive security audit on a repo",
+		Use:          "scan",
+		Short:        "Run sequential multi-model defensive security audit on a repo",
+		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			overrides := map[string]string{}
 			for _, pair := range overridesRaw {

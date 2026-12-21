@@ -268,6 +268,10 @@
         const roles = (routerState.skills || [])
           .filter((s) => selectedRoles.has(s.id) && !(s.heavy && skipHeavyToggle.checked))
           .map((s) => s.id);
+        if (roles.length === 0) {
+          scanState.error = t('audit.noRoles');
+          return;
+        }
 
         scanState = await invoke('audit_scan', {
           action: 'start',
