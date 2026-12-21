@@ -16,3 +16,7 @@ tauri-plugin-opener = "2"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+
+# Tao prints a debug diagnostic for unmapped GTK keys such as volume controls.
+[profile.dev.package.tao]
+debug-assertions = false

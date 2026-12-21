@@ -4,8 +4,8 @@
   "version": "0.1.0",
   "identifier": "ca.kaiserdata.free-llm-router",
   "build": {
-    "beforeDevCommand": "make build-proxy",
-    "beforeBuildCommand": "make build-proxy",
+    "beforeDevCommand": "make build-proxy build-scan",
+    "beforeBuildCommand": "make build-proxy build-scan",
     "frontendDist": "../ui"
   },
   "app": {
@@ -32,12 +32,17 @@
     ],
     "resources": {
       "../bin/free-llm-proxy": "free-llm-proxy",
+      "../bin/free-llm-scan": "free-llm-scan",
+      "../scripts/cursor-tunnel.sh": "scripts/cursor-tunnel.sh",
+      "../scripts/cursor-proxy.sh": "scripts/cursor-proxy.sh",
+      "../scripts/cursor-keys.sh": "scripts/cursor-keys.sh",
+      "../scripts/cursor_models.py": "scripts/cursor_models.py",
       "../configs/catalog.json": "configs/catalog.json",
       "../configs/config.example.yaml": "configs/config.example.yaml",
       "../configs/capabilities.yaml": "configs/capabilities.yaml",
       "../configs/families.yaml": "configs/families.yaml"
     },
     "shortDescription": "Interface de bureau pour ton routeur de modèles IA gratuits",
-    "longDescription": "Gère tes clés API et démarre le proxy local free-llm-proxy-router."
+    "longDescription": "Gère les clés privées, le routeur et le tunnel Cursor."
   }
 }

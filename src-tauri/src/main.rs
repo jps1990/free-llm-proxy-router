@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cursor;
+
 use serde::Serialize;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -161,6 +163,28 @@ fn find_proxy_binary(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(PathBuf::from(name))
 }
 
+fn proxy_command(app: &tauri::AppHandle) -> Result<Command, String> {
+    let binary = find_proxy_binary(app)?;
+    let mut command = Command::new(&binary);
+    let resource_root = app.path().resource_dir().ok().and_then(|root| {
+        if root.join("configs").is_dir() {
+            Some(root)
+        } else if root.join("_up_/configs").is_dir() {
+            Some(root.join("_up_"))
+        } else {
+            None
+        }
+    });
+    let source_root = binary.parent().and_then(|parent| {
+        [Some(parent), parent.parent()].into_iter().flatten()
+            .find(|root| root.join("configs").is_dir())
+    });
+    if let Some(directory) = source_root.or(resource_root.as_deref()) {
+        command.current_dir(directory);
+    }
+    Ok(command)
+}
+
 #[tauri::command]
 fn start_proxy(app: tauri::AppHandle, port: u16, strategy: String, state: State<'_, ProxyProcess>) -> Result<(), String> {
     if port == 0 { return Err("Choose a port between 1 and 65535.".into()); }
@@ -175,30 +199,81 @@ fn start_proxy(app: tauri::AppHandle, port: u16, strategy: String, state: State<
         *slot = None;
     }
 
-    let binary = find_proxy_binary(&app)?;
     let port_arg = port.to_string();
-    let mut command = Command::new(&binary);
-    command.args(["--host", "127.0.0.1", "--port", port_arg.as_str(), "--strategy", strategy.as_str()])
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let resource_dir = app.path().resource_dir().ok();
-    let resource_root = resource_dir.as_ref().and_then(|root| {
-        if root.join("configs").is_dir() { Some(root.clone()) }
-        else if root.join("_up_/configs").is_dir() { Some(root.join("_up_")) }
-        else { None }
-    });
-    if let Some(parent) = binary.parent() {
-        let source_root = parent.parent().filter(|root| root.join("configs").is_dir()).map(PathBuf::from);
-        let working_dir = if parent.join("configs").is_dir() {
-            Some(parent.to_path_buf())
-        } else {
-            source_root.or(resource_root)
-        };
-        if let Some(directory) = working_dir { command.current_dir(directory); }
-    }
-    let child = command.spawn().map_err(|error| format!("Could not start the proxy ({}): {error}. Build it with make build-proxy.", binary.display()))?;
+    let child = proxy_command(&app)?
+        .args(["--host", "127.0.0.1", "--port", port_arg.as_str(), "--strategy", strategy.as_str()])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().map_err(|error| format!("Could not start the proxy: {error}. Build it with make build-proxy."))?;
     *slot = Some(child);
     std::env::set_var("FREE_LLM_PROXY_PORT", port.to_string());
     Ok(())
+}
+
+#[tauri::command]
+async fn docker_router(
+    app: tauri::AppHandle,
+    action: String,
+    port: Option<u16>,
+    strategy: Option<String>,
+    docker_context: Option<String>,
+    public_url: Option<String>,
+    key_name: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut command = proxy_command(&app)?;
+        command.arg("production").stdin(Stdio::null());
+        if let Some(context) = docker_context.filter(|context| !context.is_empty()) {
+            command.arg("--context").arg(context);
+        }
+        match action.as_str() {
+            "start" => {
+                command.args(["start", "--json", "--port"])
+                    .arg(port.unwrap_or(8080).to_string())
+                    .args(["--strategy", strategy.as_deref().unwrap_or("adaptive")]);
+                if let Some(url) = public_url.filter(|url| !url.is_empty()) {
+                    command.arg("--url").arg(url);
+                }
+            }
+            "stop" | "status" | "key" => {
+                command.arg(action);
+            }
+            "key-list" => {
+                command.args(["keys", "list"]);
+            }
+            "key-create" | "key-rotate" | "key-revoke" => {
+                let name = key_name.ok_or("Enter an API key name.")?;
+                command.args(["keys", &action[4..], "--", &name]);
+            }
+            _ => return Err("Unknown production action.".into()),
+        }
+        let output = command.output().map_err(|error| format!("Could not run the proxy: {error}"))?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn check_production_router(app: tauri::AppHandle, address: String, key: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if key.len() > 4095 || key.contains(['\n', '\r']) {
+            return Err("Invalid private API key.".into());
+        }
+        let mut child = proxy_command(&app)?
+            .args(["production", "check", "--", &address])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn().map_err(|error| format!("Could not run the proxy: {error}"))?;
+        let write_result = child.stdin.take().expect("piped stdin").write_all(key.as_bytes());
+        let output = child.wait_with_output().map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
+        write_result.map_err(|error| error.to_string())?;
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -257,12 +332,14 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(ProxyProcess::default())
-        .invoke_handler(tauri::generate_handler![proxy_status, save_provider_key, start_proxy, stop_proxy, open_external_url])
+        .manage(cursor::CursorTunnel::default())
+        .invoke_handler(tauri::generate_handler![proxy_status, save_provider_key, start_proxy, stop_proxy, open_external_url, docker_router, check_production_router, cursor::cursor_tunnel, cursor::cursor_tunnel_keys])
         .build(tauri::generate_context!())
         .expect("error while starting Free LLM Router")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<ProxyProcess>() { stop_child(&state); }
+                if let Some(state) = app.try_state::<cursor::CursorTunnel>() { let _ = state.stop(); }
             }
         });
 }

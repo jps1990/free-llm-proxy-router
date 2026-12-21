@@ -136,6 +136,7 @@ function setLang(code) {
   applyI18n();
   renderProviders();
   updateStatus();
+  document.dispatchEvent(new Event('language-changed'));
 }
 
 async function initialize() {

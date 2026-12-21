@@ -21,6 +21,8 @@
         <div class="workspace-label" data-i18n="sidebar.workspace">YOUR WORKSPACE</div>
         <nav class="nav-list">
           <a class="nav-item active" href="#overview"><span class="nav-icon">◫</span><bdi data-i18n="nav.overview">Overview</bdi></a>
+          <a class="nav-item" href="#cursor-tunnel"><span class="nav-icon">⌁</span><bdi data-i18n="tunnel.title">Cursor tunnel</bdi></a>
+          <a class="nav-item" href="#production"><span class="nav-icon">▣</span><bdi data-i18n="production.title">Production</bdi></a>
           <a class="nav-item" href="#providers"><span class="nav-icon">⌘</span><bdi data-i18n="nav.providers">Providers</bdi> <span class="nav-count" id="nav-provider-count">0</span></a>
           <a class="nav-item" href="#connection"><span class="nav-icon">⌁</span><bdi data-i18n="nav.connection">Connection</bdi></a>
         </nav>
@@ -61,6 +63,80 @@
           <button class="start-button" id="toggle-proxy"><span class="play-icon">▶</span><span>Start the router</span></button>
         </section>
 
+        <section class="production-panel" id="cursor-tunnel" aria-labelledby="cursor-tunnel-heading">
+          <h2 id="cursor-tunnel-heading" data-i18n="tunnel.title">Cursor tunnel</h2>
+          <div class="tunnel-settings">
+            <label><span data-i18n="tunnel.url">Azure OpenAI base URL</span>
+              <input type="url" value="https://ia.chatprout.com" readonly /></label>
+            <label><span data-i18n="tunnel.deployment">Deployment</span>
+              <input type="text" value="jpcode" readonly /></label>
+            <label><span data-i18n="production.port">Port</span>
+              <input type="number" value="18787" readonly /></label>
+          </div>
+          <div class="production-actions">
+            <button type="button" class="start-button" id="cursor-tunnel-toggle" data-i18n="tunnel.start">Start tunnel</button>
+            <a class="copy-button" id="cursor-tunnel-keys" href="#production-managed-keys" data-i18n="tunnel.keys">Manage tunnel keys</a>
+          </div>
+          <p id="cursor-tunnel-status" class="production-feedback" role="status"></p>
+        </section>
+
+        <section class="production-panel" id="production" aria-labelledby="production-heading">
+          <h2 id="production-heading" data-i18n="production.title">Production</h2>
+          <div class="production-grid">
+            <div>
+              <h3 data-i18n="production.docker">Docker router</h3>
+              <div class="production-actions">
+                <label for="production-port" data-i18n="production.port">Port</label>
+                <input id="production-port" type="number" value="8080" min="1" max="65535" required />
+                <button type="button" class="start-button" id="production-toggle" data-i18n="production.start">Start production</button>
+              </div>
+              <details id="production-host-settings">
+                <summary data-i18n="production.hostSettings">Deployment host</summary>
+                <label for="production-context" data-i18n="production.context">Docker SSH context</label>
+                <input id="production-context" type="text" placeholder="production" spellcheck="false" />
+                <label for="production-public-url" data-i18n="production.publicUrl">Public HTTPS URL</label>
+                <input id="production-public-url" type="url" placeholder="https://router.example.com" />
+              </details>
+              <p id="production-status" class="production-feedback" role="status"></p>
+              <p id="production-address" class="production-address" hidden></p>
+            </div>
+            <form id="production-check">
+              <h3 data-i18n="production.remote">Remote HTTPS router</h3>
+              <label for="production-remote-url" data-i18n="production.url">Router URL</label>
+              <input id="production-remote-url" type="url" placeholder="https://router.example.com" required />
+              <label for="production-remote-key" data-i18n="production.privateKey">Private API key</label>
+              <input id="production-remote-key" type="password" required autocomplete="off" spellcheck="false" />
+              <button type="submit" class="copy-button" id="production-check-button" data-i18n="production.check">Check connection</button>
+              <p id="production-remote-status" class="production-feedback" role="status"></p>
+            </form>
+          </div>
+          <section id="production-managed-keys" class="production-key-manager">
+            <h3 data-i18n="production.keys">Private API keys</h3>
+            <label for="production-key-target" data-i18n="production.keyTarget">Router</label>
+            <select id="production-key-target">
+              <option value="tunnel" data-i18n="tunnel.title">Cursor tunnel</option>
+              <option value="docker" data-i18n="production.docker">Docker router</option>
+            </select>
+            <div class="production-actions" id="production-key-actions" hidden>
+              <button type="button" class="copy-button" id="production-copy-key" data-i18n="production.copyKey">Copy private key</button>
+              <input id="production-key" type="text" readonly hidden aria-labelledby="production-copy-key" />
+            </div>
+            <form id="production-create-key" class="production-actions">
+              <label for="production-key-name" data-i18n="production.keyName">Key name</label>
+              <input id="production-key-name" type="text" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" placeholder="cursor" required />
+              <button id="production-create-button" type="submit" class="copy-button" data-i18n="production.createKey">Create key</button>
+            </form>
+            <ul id="production-key-list" class="production-key-list"></ul>
+            <div class="production-actions" id="production-issued-key-panel" hidden>
+              <label for="production-issued-key" data-i18n="production.issuedKey">Copy this new key now</label>
+              <input id="production-issued-key" type="text" readonly spellcheck="false" autocomplete="off" />
+              <button id="production-copy-issued-key" type="button" class="copy-button" data-i18n="production.copyKey">Copy private key</button>
+              <button id="production-hide-issued-key" type="button" class="copy-button" data-i18n="production.hideKey">Hide private key</button>
+            </div>
+            <p id="production-key-feedback" class="production-feedback" role="status"></p>
+          </section>
+        </section>
+
         <section class="section-heading" id="providers">
           <div><div class="eyebrow"><span class="eyebrow-line"></span> <bdi data-i18n="providers.eyebrow">YOUR CONNECTIONS</bdi></div><h2><bdi data-i18n="providers.title">Providers</bdi> <span id="provider-heading-count">(0)</span></h2><p data-i18n="providers.subtitle">Add your API keys to enable your free models.</p></div>
           <div class="provider-summary"><span class="summary-number" id="connected-count">0</span><span data-i18n="providers.connected">connected</span><span class="summary-divider">/</span><span class="summary-number muted" id="total-count">0</span><span data-i18n="providers.available">available</span></div>
@@ -78,5 +154,7 @@
     <div class="toast" id="toast" role="status"></div>
     <script src="./i18n.js"></script>
     <script src="./app.js"></script>
+    <script src="./production.js"></script>
+    <script src="./cursor-tunnel.js"></script>
   </body>
 </html>
