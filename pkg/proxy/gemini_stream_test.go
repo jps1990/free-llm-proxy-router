@@ -82,3 +82,20 @@ func TestGeminiStreamFlushesHeldTextAtDone(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "<tho")
 	}
 }
+
+func TestGeminiStreamFailsWhenThoughtNeverCloses(t *testing.T) {
+	// An unclosed thought that grows past the buffer limit must fail the
+	// stream, not buffer forever and not leak the thought.
+	big := strings.Repeat("x", maxGeminiHeld+10)
+	r := newGeminiThoughtReader(strings.NewReader(sseContent("<thought>", big)))
+	if _, err := io.ReadAll(r); err == nil {
+		t.Fatal("expected an error for an oversized thought")
+	}
+}
+
+func TestGeminiStreamFailsOnOversizedEvent(t *testing.T) {
+	huge := "data: " + strings.Repeat("y", maxGeminiEvent+10) + "\n\n"
+	if _, err := io.ReadAll(newGeminiThoughtReader(strings.NewReader(huge))); err == nil {
+		t.Fatal("expected an error for an oversized event")
+	}
+}

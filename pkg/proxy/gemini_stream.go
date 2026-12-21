@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 )
@@ -27,15 +28,32 @@ const (
 	modeAnswer                       // the answer: passed through as it arrives
 )
 
+// maxGeminiHeld bounds the text one choice may hold back while looking for a
+// thought block, and maxGeminiEvent bounds one SSE event. Past either, the
+// stream fails before it is committed, so it falls back instead of buffering
+// without limit or passing an unfiltered thought on.
+const (
+	maxGeminiHeld  = maxStreamPrefix
+	maxGeminiEvent = maxStreamPrefix
+)
+
+var errGeminiStreamTooLarge = errors.New("gemini stream exceeds the thought-filter buffer limit")
+
 // thoughtFilter is the per-choice state of the stream.
 type thoughtFilter struct {
-	mode    thoughtMode
-	pending string
+	mode     thoughtMode
+	pending  string
+	overflow bool
 }
 
 // feed takes the next piece of content and returns the part that is answer.
 func (f *thoughtFilter) feed(s string) string {
 	f.pending += s
+	if len(f.pending) > maxGeminiHeld && f.mode != modeAnswer {
+		f.overflow = true
+		f.pending = ""
+		return ""
+	}
 	var out strings.Builder
 	for {
 		switch f.mode {
@@ -68,6 +86,16 @@ func (f *thoughtFilter) feed(s string) string {
 	}
 }
 
+// overflowed reports whether any choice exceeded maxGeminiHeld.
+func (g *geminiThoughtReader) overflowed() bool {
+	for _, f := range g.filters {
+		if f.overflow {
+			return true
+		}
+	}
+	return false
+}
+
 // flush returns what is still held back at the end of the stream. An
 // unclosed thought is returned raw, as StripGeminiThoughts leaves it.
 func (f *thoughtFilter) flush() string {
@@ -90,6 +118,7 @@ type geminiThoughtReader struct {
 	filters map[int]*thoughtFilter
 	done    bool
 	err     error
+	size    int // bytes of the event being read
 }
 
 // newGeminiThoughtReader wraps the body of a Gemini event stream.
@@ -111,22 +140,46 @@ func (g *geminiThoughtReader) Read(p []byte) (int, error) {
 // rewritten form. At the end of the input it flushes the filters.
 func (g *geminiThoughtReader) nextEvent() {
 	var lines []string
+	var line strings.Builder
 	for {
-		line, err := g.src.ReadString('\n')
+		frag, err := g.src.ReadSlice('\n')
+		g.size += len(frag)
+		if g.size > maxGeminiEvent {
+			g.fail()
+			return
+		}
+		if err == bufio.ErrBufferFull {
+			line.Write(frag)
+			continue
+		}
+		line.Write(frag)
+		text := line.String()
+		line.Reset()
 		if err != nil {
-			if line != "" {
-				lines = append(lines, line)
+			if text != "" {
+				lines = append(lines, text)
 			}
 			g.finish(lines, err)
 			return
 		}
-		if strings.TrimRight(line, "\r\n") == "" && len(lines) > 0 {
-			lines = append(lines, line)
+		if strings.TrimRight(text, "\r\n") == "" && len(lines) > 0 {
+			lines = append(lines, text)
+			g.size = 0
 			g.emit(lines)
 			return
 		}
-		lines = append(lines, line)
+		lines = append(lines, text)
 	}
+}
+
+// fail ends the stream with an error before anything unfiltered is emitted.
+// Nothing queued for this event is sent, and the chain treats the error as a
+// failed attempt, so it can still fall back.
+func (g *geminiThoughtReader) fail() {
+	g.out.Reset()
+	g.filters = map[int]*thoughtFilter{}
+	g.done = true
+	g.err = errGeminiStreamTooLarge
 }
 
 // finish handles the end of input: pending event lines go out unchanged,
@@ -188,7 +241,18 @@ func (g *geminiThoughtReader) emit(lines []string) {
 		return
 	}
 	var chunk map[string]any
-	if json.Unmarshal([]byte(raw), &chunk) != nil || !g.rewrite(chunk) {
+	if json.Unmarshal([]byte(raw), &chunk) != nil {
+		for _, line := range lines {
+			g.out.WriteString(line)
+		}
+		return
+	}
+	changed := g.rewrite(chunk)
+	if g.overflowed() {
+		g.fail()
+		return
+	}
+	if !changed {
 		for _, line := range lines {
 			g.out.WriteString(line)
 		}
