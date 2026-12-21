@@ -8,11 +8,13 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kaiser-data/free-llm-proxy-router/pkg/catalog"
 	"github.com/kaiser-data/free-llm-proxy-router/pkg/config"
+	"github.com/kaiser-data/free-llm-proxy-router/pkg/metrics"
 	"github.com/kaiser-data/free-llm-proxy-router/pkg/ratelimit"
 	"github.com/kaiser-data/free-llm-proxy-router/pkg/reliability"
 	"github.com/kaiser-data/free-llm-proxy-router/pkg/strategy"
@@ -366,10 +368,12 @@ func (fc *FallbackChain) attempt(ctx context.Context, providerID, modelID string
 	}
 	if fc.RateLimiter.IsOnCooldown(providerID) {
 		log.Printf("fallback: %s on cooldown — skipping provider", providerID)
+		metrics.Default.Inc("router_skips_total", "provider", providerID, "scope", "provider")
 		return attemptResult{outcome: outSkipProvider}
 	}
 	if fc.RateLimiter.IsOnCooldown(providerID + "/" + modelID) {
 		log.Printf("fallback: %s/%s on cooldown — skipping model", providerID, modelID)
+		metrics.Default.Inc("router_skips_total", "provider", providerID, "scope", "model")
 		return attemptResult{outcome: outSkipModel}
 	}
 
@@ -395,6 +399,7 @@ func (fc *FallbackChain) attempt(ctx context.Context, providerID, modelID string
 			callCfg.APIKeyEnv = ""
 		}
 		res := fc.callOnce(ctx, callCfg, providerID, modelID, body, estTokens)
+		observeUpstream(providerID, res)
 		calls += res.calls
 		res.calls = calls
 		if isKeyRejection(res.resp) {
@@ -423,6 +428,37 @@ func (fc *FallbackChain) attempt(ctx context.Context, providerID, modelID string
 		return attemptResult{outcome: outSkipModel}
 	}
 	return last
+}
+
+// observeUpstream records one upstream call in the metrics registry. Only the
+// provider, the outcome and the HTTP status are recorded: never the model, the
+// key or any part of the request or answer.
+func observeUpstream(providerID string, res attemptResult) {
+	status := "none"
+	if res.resp != nil && res.resp.StatusCode != 0 {
+		status = strconv.Itoa(res.resp.StatusCode)
+	}
+	metrics.Default.Inc("router_upstream_calls_total",
+		"provider", providerID, "outcome", res.outcome.String(), "status", status)
+}
+
+// String names an outcome for metrics labels.
+func (o outcome) String() string {
+	switch o {
+	case outSkipModel:
+		return "skip_model"
+	case outSkipProvider:
+		return "skip_provider"
+	case outSuccess:
+		return "success"
+	case outEmpty:
+		return "empty"
+	case outModelFail:
+		return "model_fail"
+	case outProviderFail:
+		return "provider_fail"
+	}
+	return "unknown"
 }
 
 // allKeysRejected reports whether every key slot of a provider is cooling down
