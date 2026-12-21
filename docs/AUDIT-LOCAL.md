@@ -1,68 +1,76 @@
-# Audit sécurité local (Ollama, port 8090)
+# Mode Audit Sécurité Local (Ollama, port 8090) & Skills par LLM
 
-Deuxième endpoint du routeur, **réservé aux modèles Ollama sur cette machine** (sans clés cloud). Il sert à faire tourner un pipeline d’audit sur ce dépôt : revue statique, crypto/chiffrement, scénarios red team défensifs, puis rapport.
+Deuxième endpoint du routeur, **réservé par défaut aux modèles Ollama sur cette machine** (sans clés cloud), couplé à **6 skills Markdown dédiés (`skills/audit-*/SKILL.md`)** et à un orchestrateur (`skills/audit-expo-webapp/SKILL.md`) conçus pour l'audit sécurité défensif d'applications **Expo / React Native / WebApp / Supabase**.
 
 ## Démarrage rapide
 
 ```bash
 make build-proxy
-# Terminal 1 — routeur audit (127.0.0.1:8090)
+
+# 1. Vérifier les modèles Ollama, la RAM libre et les skills
+./bin/free-llm-proxy audit status
+
+# 2. Démarrer le routeur audit dédié (127.0.0.1:8090, un modèle en RAM à la fois)
 ./bin/free-llm-proxy audit start
 
-# Terminal 2 — scan du repo (un modèle à la fois, séquentiel)
-./bin/free-llm-proxy audit scan --root .
+# 3. Lancer un audit lecture seule sur ton projet Expo (ex. RaveQc-Mobile)
+./bin/free-llm-proxy audit scan \
+  --root ~/Documents/GitHub/RaveQc-Mobile \
+  --skip-heavy \
+  --local-url http://127.0.0.1:8081
 ```
 
-Rapport : `audit-reports/audit-YYYY-MM-DD-HHMMSS.md`
+Chaque exécution crée un dossier `audit-reports/<projet>-YYYY-MM-DD-HHMMSS/` contenant :
+- `00-passive-checks.md` (`npm`/`pnpm audit`, `tsc --noEmit`, `expo-doctor`, headers HTTP/CORS/cookies loopback, `semgrep`/`gitleaks` locaux s'ils sont installés)
+- `01-triage.md` à `06-report.md` (un checkpoint par rôle/modèle)
+- `findings.json` (journal structuré) et `status.json`
+- `report.md` (rapport final combiné)
 
-Avec npm : `pnpm audit:start` / `pnpm audit:scan` (voir `package.json`).
+## Skills par LLM (`skills/audit-*/SKILL.md`)
 
-## Profils agent (un rôle = un modèle)
+| Ordre | Skill / Profil | Modèle Ollama par défaut | Mission défensive |
+|------:|----------------|--------------------------|-------------------|
+| 1 | `audit-triage` | `IHA089/drana-infinity-3b:3b` | Cartographie Expo/WebApp, frontières de confiance & registre de couverture |
+| 2 | `audit-sast` | `h4cker/hacker-ai:latest` | SAST / OWASP Top 10 / MASVS (preuve *Input → Sink*, lot par lot) |
+| 3 | `audit-crypto` | `C4YP70N1C/neo:latest` | Secrets (`EXPO_PUBLIC_*`), `SecureStore`, Supabase RLS, `insecure-defaults` |
+| 4 | `audit-redteam` | `xploiter/pentester:v2` | Modélisation de menaces défensive (OWASP API Top 10, BOLA/IDOR, zéro payload) |
+| 5 | `audit-deep` *(lourd)* | `CyberCrew/notmythos-8b:3.8-27b-uncensored` | Tri des faux positifs & logique métier (`--skip-heavy` recommandé si <10 Go RAM libre) |
+| 6 | `audit-report` | `IHA089/drana-infinity-7b:7b` | Rapport Markdown priorisé (P0–P2) & plan de tests défensifs |
 
-| Ordre | Profil `model:` | Modèle Ollama | Rôle |
-|------:|-----------------|---------------|------|
-| 1 | `audit-triage` | IHA089/drana-infinity-3b | Inventaire et priorisation des chemins sensibles |
-| 2 | `audit-sast` | h4cker/hacker-ai | SAST / OWASP (persona « secure code review » du modèle) |
-| 3 | `audit-crypto` | C4YP70N1C/neo | Chiffrement, clés, TLS, `accesskeys`, auth proxy |
-| 4 | `audit-redteam` | xploiter/pentester:v2 | Chaînes d’attaque en lab autorisé |
-| 5 | `audit-deep` | CyberCrew/notmythos-8b | Relecture transverse (gros contexte, pas de SYSTEM embarqué) |
-| 6 | `audit-report` | IHA089/drana-infinity-7b | Rapport markdown final |
-
-Les prompts complètent les **SYSTEM** Ollama (voir `ollama show <tag> --modelfile`). Exemples intégrés :
-
-- **hacker-ai** : OWASP, bug bounty, code review.
-- **pentester:v2** : mindset red team, surfaces et pivots.
-- **neo** : AppSec + crypto + SDLC (STRIDE/PASTA).
-- **drana** : companion cybersécurité IHA089.
-
-Appel manuel (même routeur) :
+### Installer les skills pour Antigravity & Claude Code
 
 ```bash
-curl -s http://127.0.0.1:8090/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"audit-crypto","messages":[{"role":"user","content":"Résume les risques sur pkg/accesskeys"}]}'
+./bin/free-llm-proxy audit install-skills --target both --scope user
 ```
+Crée des liens symboliques dans `~/.gemini/config/skills/` et `~/.claude/skills/` pour que tes agents IA puissent utiliser les 7 skills depuis n'importe quel dépôt GitHub (comme `RaveQc-Mobile`) sans le modifier.
 
-## Fichiers de config
+## Variantes utiles
 
-- `configs/config.audit-local.yaml` — port **8090**, provider `ollama-local` seul.
-- `configs/catalog.audit-local.json` — les six modèles ci-dessus dans le catalogue « free » (requis pour le routage direct).
+- **Tester un autre modèle sur un skill précis** (ex. `qwen2.5-coder:7b`) :
+  ```bash
+  ./bin/free-llm-proxy audit scan --root ~/Documents/GitHub/RaveQc-Mobile \
+    --model-override sast=ollama-local/qwen2.5-coder:7b
+  ```
+- **Mode rapide via ton routeur cloud gratuit (`:8080`, 30–60 s)** :
+  ```bash
+  ./bin/free-llm-proxy audit scan --root ~/Documents/GitHub/RaveQc-Mobile \
+    --proxy http://127.0.0.1:8080 --skip-ollama \
+    --model-override triage=auto --model-override sast=coding \
+    --model-override crypto=coding --model-override redteam=performance \
+    --model-override report=balanced
+  ```
+- **Mode Ollama distant (RunPod / Vast.ai / Tailscale)** :
+  ```bash
+  ./bin/free-llm-proxy audit scan --root ~/Documents/GitHub/RaveQc-Mobile \
+    --ollama http://<gpu-host>:11434
+  ```
+- **Reprendre un scan interrompu sans refaire les étapes réussies** :
+  ```bash
+  ./bin/free-llm-proxy audit scan --root ~/Documents/GitHub/RaveQc-Mobile \
+    --resume audit-reports/raveqc-mobile-2026-12-21-101500
+  ```
 
-Le routeur **production** Docker (8080) reste inchangé.
-
-## Inspiration communauté / outils
-
-Pratiques retenues (forums, guides 2024–2025) :
-
-1. **Multi-modèles séquentiels** — petit modèle pour triage, spécialistes ensuite, gros modèle pour synthèse ([llm-security-workbench / OASIS](https://github.com/packetcraft/llm-security-workbench) : scan léger + analyse profonde).
-2. **Red team local Ollama** — campagnes structurées type OWASP LLM / plugins harmful, jailbreak ([Promptfoo + Ollama](https://www.promptfoo.dev/blog/red-team-ollama-model/)).
-3. **Un job lourd à la fois** — le scan `audit scan` enchaîne les rôles pour ne pas charger plusieurs GGUF en parallèle (RAM).
-
-Limites : ce n’est pas un substitut à Snyk/Semgrep/claude-security ; les LLM hallucinent. Utiliser les findings comme **pistes** et confirmer avec tests et revue humaine.
-
-## Options scan
-
-```bash
-./bin/free-llm-proxy audit scan --roles triage,sast,crypto --max-files 20
-./bin/free-llm-proxy audit scan --proxy http://127.0.0.1:8091 --port # si start --port 8091
-```
+## Fiabilité RAM & sécurité
+- `configs/config.audit-local.yaml` active `strict_agents: true` (affiche la vraie erreur Ollama au lieu d'un faux « rate-limited » et supprime le cooldown 5 min) et `single_model_ollama: true` (sérialise les requêtes et décharge le modèle précédent via `keep_alive: 0`).
+- Le collecteur ne suit jamais les liens symboliques (`CollectPaths` / `ReadSnippet`) et exclut `node_modules`, `.expo`, lockfiles et fichiers minifiés.
+- Les vérifications HTTP passives (`--local-url`) refusent tout hôte hors loopback (`localhost`, `127.0.0.1`, `::1`).

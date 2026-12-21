@@ -12,7 +12,10 @@
     "tunnel": "bash scripts/cursor-tunnel.sh --existing-route ia.chatprout.com",
     "tunnel:keys": "bash scripts/cursor-keys.sh",
     "audit:start": "make build-proxy && ./bin/free-llm-proxy audit start",
-    "audit:scan": "./bin/free-llm-proxy audit scan --root .",
+    "audit:status": "./bin/free-llm-proxy audit status",
+    "audit:skills": "./bin/free-llm-proxy audit skills",
+    "audit:install-skills": "./bin/free-llm-proxy audit install-skills",
+    "audit:scan": "./bin/free-llm-proxy audit scan --root . --skip-heavy",
     "tauri": "tauri",
     "desktop:dev": "FREE_LLM_PROXY_BIN=\"$PWD/bin/free-llm-proxy\" tauri dev -- --locked",
     "desktop:build": "tauri build -- --locked"
