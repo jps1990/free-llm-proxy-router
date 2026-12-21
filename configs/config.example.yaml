@@ -148,6 +148,8 @@ fallback:
   # stream_commit_chunks: 1 hands a stream to the client at its first content chunk (the
   # default). Higher values hold chunks back so a stream that breaks early can still fall back.
   stream_commit_chunks: 1
+  # gemini_stream: true streams Gemini answers and strips inline <thought> blocks as they arrive.
+  gemini_stream: false
   # Cerebras-specific: add spacing between requests to avoid RPS spikes
   cerebras_request_spacing_ms: 100
   # Upper bound for one request across all providers it tries. When it passes

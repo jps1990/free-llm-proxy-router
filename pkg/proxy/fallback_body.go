@@ -59,7 +59,7 @@ func (fc *FallbackChain) buildBody(providerID string, raw map[string]any, modelI
 		body["messages"] = deepCopySlice(msgs)
 	}
 	body["model"] = modelID
-	if fc.Stream && providerID != "gemini" {
+	if fc.Stream && (providerID != "gemini" || (fc.Cfg != nil && fc.Cfg.Fallback.GeminiStream)) {
 		body["stream"] = true
 	} else {
 		// Buffered: the chain parses the JSON answer. stream_options is only

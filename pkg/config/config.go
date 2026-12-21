@@ -139,8 +139,11 @@ type FallbackConfig struct {
 	// higher values let a stream that breaks early still fall back, at the
 	// cost of holding those chunks back. Streams that end on their own are
 	// always delivered whole.
-	StreamCommitChunks       int `mapstructure:"stream_commit_chunks"`
-	CerebrasRequestSpacingMs int `mapstructure:"cerebras_request_spacing_ms"`
+	StreamCommitChunks int `mapstructure:"stream_commit_chunks"`
+	// GeminiStream streams Gemini answers instead of buffering them. The inline
+	// <thought> blocks are removed as they arrive. Off by default.
+	GeminiStream             bool `mapstructure:"gemini_stream"`
+	CerebrasRequestSpacingMs int  `mapstructure:"cerebras_request_spacing_ms"`
 	// RequestTimeout bounds one client request across every provider it
 	// tries. When it passes, the proxy answers 503 + Retry-After. 0 = no limit.
 	RequestTimeout time.Duration `mapstructure:"request_timeout"`
@@ -309,6 +312,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("fallback.retry_on_5xx", true)
 	v.SetDefault("fallback.max_attempts", 5)
 	v.SetDefault("fallback.stream_commit_chunks", 1)
+	v.SetDefault("fallback.gemini_stream", false)
 	v.SetDefault("fallback.max_models_per_provider", 3)
 	v.SetDefault("fallback.cerebras_request_spacing_ms", 100)
 	v.SetDefault("fallback.request_timeout", "90s")
