@@ -47,3 +47,23 @@ label.setting-control select#strategy-select{-webkit-appearance:none;appearance:
 .production-address { margin: 8px 0; color: #c4f17b; font: 12px 'DM Mono', monospace; overflow-wrap: anywhere; }
 @media (max-width: 850px) { .production-grid { grid-template-columns: 1fr; } }
 @media (max-width: 540px) { .tunnel-settings { grid-template-columns: 1fr; } }
+
+.audit-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.audit-target-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+.audit-target-grid label { display: grid; gap: 4px; min-width: 0; }
+.audit-checks-row { margin-bottom: 14px; gap: 16px; }
+.audit-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.audit-skill-list { display: grid; gap: 8px; padding: 0; margin: 0 0 14px; list-style: none; }
+.audit-skill-row { display: grid; grid-template-columns: auto 1fr 210px auto; gap: 10px; align-items: center; padding: 8px 10px; background: #121710; border: 1px solid #2b3426; border-radius: 6px; }
+.audit-skill-meta { display: grid; gap: 2px; min-width: 0; }
+.audit-skill-meta strong { font-size: 13px; color: #e6eddf; overflow-wrap: anywhere; }
+.audit-skill-model { font: 11px 'DM Mono', monospace; color: #9aa890; overflow-wrap: anywhere; }
+.audit-model-override { font: 11px 'DM Mono', monospace; width: 100%; }
+.audit-badges { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.audit-badge { font: 10px 'DM Mono', monospace; padding: 3px 7px; border-radius: 999px; border: 1px solid #394433; background: #1b2218; color: #c5d1bc; white-space: nowrap; }
+.audit-badge.done { border-color: #5b8740; color: #c4f17b; background: #1a2914; }
+.audit-badge.running { border-color: #91b969; color: #e9ffbf; background: #26361c; }
+.audit-badge.warn { border-color: #8b6a2c; color: #f1ce7b; background: #292112; }
+.audit-badge.muted { color: #8d9984; }
+.audit-logs { max-height: 180px; overflow: auto; margin-top: 10px; padding: 10px; background: #0e130c; border: 1px solid #2b3426; border-radius: 6px; color: #b7c6ad; font: 11px/1.45 'DM Mono', monospace; white-space: pre-wrap; }
+@media (max-width: 900px) { .audit-target-grid { grid-template-columns: 1fr; } .audit-skill-row { grid-template-columns: auto 1fr; } }

@@ -21,6 +21,7 @@
         <div class="workspace-label" data-i18n="sidebar.workspace">YOUR WORKSPACE</div>
         <nav class="nav-list">
           <a class="nav-item active" href="#overview"><span class="nav-icon">◫</span><bdi data-i18n="nav.overview">Overview</bdi></a>
+          <a class="nav-item" href="#audit-local"><span class="nav-icon">⛨</span><bdi data-i18n="audit.title">Local Audit</bdi></a>
           <a class="nav-item" href="#cursor-tunnel"><span class="nav-icon">⌁</span><bdi data-i18n="tunnel.title">Cursor tunnel</bdi></a>
           <a class="nav-item" href="#production"><span class="nav-icon">▣</span><bdi data-i18n="production.title">Production</bdi></a>
           <a class="nav-item" href="#providers"><span class="nav-icon">⌘</span><bdi data-i18n="nav.providers">Providers</bdi> <span class="nav-count" id="nav-provider-count">0</span></a>
@@ -61,6 +62,54 @@
           <label class="status-meta setting-control"><span class="meta-label" data-i18n="status.port">LOCAL PORT</span><input id="port-input" type="number" value="8080" min="1" max="65535" data-i18n-aria="status.port.aria" aria-label="Local port" /></label>
           <label class="status-meta setting-control"><span class="meta-label" data-i18n="status.strategy">STRATEGY</span><select id="strategy-select" data-i18n-aria="status.strategy.aria" aria-label="Strategy"><option value="adaptive">✦ &nbsp;adaptive</option><option value="speed">speed</option><option value="coding">coding</option><option value="reliable">reliable</option><option value="performance">performance</option><option value="volume">volume</option><option value="long_context">long_context</option><option value="balanced">balanced</option></select></label>
           <button class="start-button" id="toggle-proxy"><span class="play-icon">▶</span><span>Start the router</span></button>
+        </section>
+
+        <section class="production-panel" id="audit-local" aria-labelledby="audit-local-heading">
+          <div class="audit-header">
+            <h2 id="audit-local-heading" data-i18n="audit.title">Local Audit (Ollama)</h2>
+            <span class="audit-badge muted" id="audit-ram-badge" hidden></span>
+          </div>
+          <p class="production-feedback" data-i18n="audit.subtitle">Run sequential defensive security audits (1 model loaded at a time) with dedicated Expo/WebApp skills.</p>
+          <div class="tunnel-settings">
+            <label><span data-i18n="audit.ollamaUrl">Ollama API URL (local or remote GPU)</span>
+              <input id="audit-ollama-url" type="url" value="http://127.0.0.1:11434" spellcheck="false" /></label>
+            <label><span data-i18n="audit.engine">Audit engine</span>
+              <select id="audit-engine">
+                <option value="ollama" data-i18n="audit.engine.ollama">Ollama (:8090 · 1 model/turn)</option>
+                <option value="cloud" data-i18n="audit.engine.cloud">Fast router (:8080 · free cloud)</option>
+              </select></label>
+            <label><span data-i18n="production.port">Port</span>
+              <input id="audit-port" type="number" value="8090" min="1" max="65535" /></label>
+          </div>
+          <div class="production-actions">
+            <button type="button" class="start-button" id="audit-router-toggle" data-i18n="audit.start">Activate audit mode</button>
+            <button type="button" class="copy-button" id="audit-repo-refresh" data-i18n="audit.refresh">Refresh status &amp; repos</button>
+          </div>
+          <p id="audit-router-status" class="production-feedback" role="status"></p>
+
+          <div class="audit-target-grid">
+            <label><span data-i18n="audit.repo.detected">GitHub repository</span>
+              <select id="audit-repo-select"><option value="">—</option></select></label>
+            <label><span data-i18n="audit.repo.path">Repository path (read-only)</span>
+              <input id="audit-repo-path" type="text" placeholder="/home/sunboom/Documents/GitHub/RaveQc-Mobile" spellcheck="false" /></label>
+            <label><span data-i18n="audit.localUrl">Local dev URL (loopback headers check, optional)</span>
+              <input id="audit-local-url" type="url" placeholder="http://127.0.0.1:8081" spellcheck="false" /></label>
+          </div>
+          <div class="production-actions audit-checks-row">
+            <label class="audit-check"><input id="audit-passive-checks" type="checkbox" checked /> <span data-i18n="audit.passiveChecks">Run passive local checks (npm audit, tsc, expo-doctor, headers)</span></label>
+            <label class="audit-check"><input id="audit-skip-heavy" type="checkbox" /> <span data-i18n="audit.skipHeavy">Skip heavy model (notmythos 27B · low-RAM safe)</span></label>
+          </div>
+
+          <h3 data-i18n="audit.skillsHeading">Skills &amp; Models (sequential turn-by-turn)</h3>
+          <datalist id="audit-model-options"></datalist>
+          <ul id="audit-skill-list" class="audit-skill-list"></ul>
+
+          <div class="production-actions">
+            <button type="button" class="start-button" id="audit-scan-toggle" data-i18n="audit.scan.start">Run sequential audit</button>
+            <button type="button" class="copy-button" id="audit-open-report" hidden data-i18n="audit.openReport">Open report</button>
+          </div>
+          <p id="audit-scan-status" class="production-feedback" role="status"></p>
+          <pre id="audit-scan-logs" class="audit-logs" hidden></pre>
         </section>
 
         <section class="production-panel" id="cursor-tunnel" aria-labelledby="cursor-tunnel-heading">
@@ -156,5 +205,6 @@
     <script src="./app.js"></script>
     <script src="./production.js"></script>
     <script src="./cursor-tunnel.js"></script>
+    <script src="./audit.js"></script>
   </body>
 </html>

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audit;
 mod cursor;
 
 use serde::Serialize;
@@ -333,13 +334,31 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(ProxyProcess::default())
         .manage(cursor::CursorTunnel::default())
-        .invoke_handler(tauri::generate_handler![proxy_status, save_provider_key, start_proxy, stop_proxy, open_external_url, docker_router, check_production_router, cursor::cursor_tunnel, cursor::cursor_tunnel_keys])
+        .manage(audit::AuditRouter::default())
+        .manage(audit::AuditScan::default())
+        .invoke_handler(tauri::generate_handler![
+            proxy_status,
+            save_provider_key,
+            start_proxy,
+            stop_proxy,
+            open_external_url,
+            docker_router,
+            check_production_router,
+            cursor::cursor_tunnel,
+            cursor::cursor_tunnel_keys,
+            audit::audit_router,
+            audit::audit_list_repos,
+            audit::audit_scan,
+            audit::open_local_path
+        ])
         .build(tauri::generate_context!())
         .expect("error while starting Free LLM Router")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<ProxyProcess>() { stop_child(&state); }
                 if let Some(state) = app.try_state::<cursor::CursorTunnel>() { let _ = state.stop(); }
+                if let Some(state) = app.try_state::<audit::AuditScan>() { let _ = state.stop(); }
+                if let Some(state) = app.try_state::<audit::AuditRouter>() { let _ = state.stop(); }
             }
         });
 }

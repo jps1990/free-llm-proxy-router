@@ -39,8 +39,11 @@
       "../scripts/cursor_models.py": "scripts/cursor_models.py",
       "../configs/catalog.json": "configs/catalog.json",
       "../configs/config.example.yaml": "configs/config.example.yaml",
+      "../configs/config.audit-local.yaml": "configs/config.audit-local.yaml",
+      "../configs/catalog.audit-local.json": "configs/catalog.audit-local.json",
       "../configs/capabilities.yaml": "configs/capabilities.yaml",
-      "../configs/families.yaml": "configs/families.yaml"
+      "../configs/families.yaml": "configs/families.yaml",
+      "../skills": "skills"
     },
     "shortDescription": "Interface de bureau pour ton routeur de modèles IA gratuits",
     "longDescription": "Gère les clés privées, le routeur et le tunnel Cursor."
