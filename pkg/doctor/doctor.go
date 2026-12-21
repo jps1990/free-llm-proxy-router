@@ -25,6 +25,11 @@ type Result struct {
 
 // Check runs the probes for every enabled provider. Disabled providers are skipped.
 func Check(ctx context.Context, client *http.Client, providers []config.ProviderConfig) []Result {
+	// Keys must never follow a redirect to another host, whatever client the
+	// caller passed in. A 3xx is reported as its own status instead.
+	safe := *client
+	safe.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client = &safe
 	var out []Result
 	for _, p := range providers {
 		if !p.Enabled {
@@ -82,6 +87,9 @@ func probe(ctx context.Context, client *http.Client, p config.ProviderConfig, ke
 		if ra := resp.Header.Get("Retry-After"); ra != "" {
 			res.Detail = "retry after " + ra + "s"
 		}
+	case code >= 300 && code < 400:
+		res.Status = "redirect"
+		res.Detail = "not followed; check base_url"
 	case code == http.StatusNotFound:
 		res.Status = "no_models_endpoint"
 		res.Detail = "provider has no /models; key not verified"

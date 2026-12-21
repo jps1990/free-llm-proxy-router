@@ -20,6 +20,9 @@ func TestCheckClassifiesKeys(t *testing.T) {
 		case "Bearer busy":
 			w.Header().Set("Retry-After", "30")
 			w.WriteHeader(http.StatusTooManyRequests)
+		case "Bearer moved":
+			w.Header().Set("Location", "http://elsewhere.invalid/")
+			w.WriteHeader(http.StatusMovedPermanently)
 		default:
 			w.WriteHeader(http.StatusTeapot)
 		}
@@ -29,12 +32,14 @@ func TestCheckClassifiesKeys(t *testing.T) {
 	t.Setenv("DOCTOR_KEY_GOOD", "good")
 	t.Setenv("DOCTOR_KEY_BAD", "bad")
 	t.Setenv("DOCTOR_KEY_BUSY", "busy")
+	t.Setenv("DOCTOR_KEY_MOVED", "moved")
 	providers := []config.ProviderConfig{
 		{ID: "good", Enabled: true, BaseURL: srv.URL, APIKeyEnv: "DOCTOR_KEY_GOOD"},
 		{ID: "bad", Enabled: true, BaseURL: srv.URL, APIKeyEnv: "DOCTOR_KEY_BAD"},
 		{ID: "busy", Enabled: true, BaseURL: srv.URL, APIKeyEnv: "DOCTOR_KEY_BUSY"},
 		{ID: "unset", Enabled: true, BaseURL: srv.URL, APIKeyEnv: "DOCTOR_KEY_UNSET_XYZ"},
 		{ID: "off", Enabled: false, BaseURL: srv.URL, APIKeyEnv: "DOCTOR_KEY_GOOD"},
+		{ID: "moved", Enabled: true, BaseURL: srv.URL, APIKeyEnv: "DOCTOR_KEY_MOVED"},
 		{ID: "local", Enabled: true, BaseURL: srv.URL},
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -46,7 +51,7 @@ func TestCheckClassifiesKeys(t *testing.T) {
 
 	want := map[string]string{
 		"good": "ok", "bad": "rejected", "busy": "rate_limited",
-		"unset": "no_key", "local": "http_418",
+		"unset": "no_key", "moved": "redirect", "local": "http_418",
 	}
 	for id, status := range want {
 		if got[id].Status != status {

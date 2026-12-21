@@ -28,7 +28,12 @@ variable names are printed, never key values. Exits 1 if any key is rejected.`,
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), doctor.Timeout*time.Duration(len(cfg.Providers)+1))
 			defer cancel()
-			client := &http.Client{Timeout: doctor.Timeout}
+			// Never follow redirects: a key sent to a redirect target on another host
+			// would leak. A 3xx is reported as its own status instead.
+			client := &http.Client{
+				Timeout:       doctor.Timeout,
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			}
 			results := doctor.Check(ctx, client, cfg.Providers)
 
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
