@@ -143,6 +143,8 @@ fallback:
   # every ranked model of the provider (a request only ends when every ready
   # model had a turn, the attempt budget is spent, or request_timeout passes).
   max_models_per_provider: 3
+  # max_candidates: 0 walks the whole ranked catalog; a positive N keeps only the top N per request.
+  max_candidates: 0
   # Cerebras-specific: add spacing between requests to avoid RPS spikes
   cerebras_request_spacing_ms: 100
   # Upper bound for one request across all providers it tries. When it passes

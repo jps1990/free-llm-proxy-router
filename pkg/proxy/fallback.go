@@ -148,7 +148,7 @@ func (fc *FallbackChain) execute(ctx context.Context, req Request) (*Response, e
 		log.Printf("fallback: filters %v left no candidate model", fc.Filters.Names())
 	}
 
-	ranked := fc.Strategy.Rank(stratReq, candidates, nil)
+	ranked := capCandidates(fc.Strategy.Rank(stratReq, candidates, nil), fc.Cfg.Fallback.MaxCandidates)
 	maxAttempts := fc.Cfg.Fallback.MaxAttempts
 	if maxAttempts < 0 {
 		maxAttempts = 5
@@ -293,6 +293,14 @@ func (fc *FallbackChain) execute(ctx context.Context, req Request) (*Response, e
 		return nil, fmt.Errorf("all providers exhausted (unlimited attempts)")
 	}
 	return nil, fmt.Errorf("all providers exhausted after %d attempts", attempts)
+}
+
+// capCandidates keeps the first n ranked entries. n <= 0 keeps them all.
+func capCandidates(ranked []strategy.RankedEntry, n int) []strategy.RankedEntry {
+	if n <= 0 || len(ranked) <= n {
+		return ranked
+	}
+	return ranked[:n]
 }
 
 // openRouterFreeEntry stands for the openrouter/free router when the filters

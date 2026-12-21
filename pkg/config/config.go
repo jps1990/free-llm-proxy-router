@@ -130,7 +130,10 @@ type FallbackConfig struct {
 	// request tries after model-level errors, so a large provider (NVIDIA
 	// NIM, 70+ models) cannot starve later providers. 0 or negative = walk
 	// every ranked model of the provider.
-	MaxModelsPerProvider     int `mapstructure:"max_models_per_provider"`
+	MaxModelsPerProvider int `mapstructure:"max_models_per_provider"`
+	// MaxCandidates keeps only the top N ranked models of the catalog for one
+	// request. 0 or negative = rank and walk the whole catalog.
+	MaxCandidates            int `mapstructure:"max_candidates"`
 	CerebrasRequestSpacingMs int `mapstructure:"cerebras_request_spacing_ms"`
 	// RequestTimeout bounds one client request across every provider it
 	// tries. When it passes, the proxy answers 503 + Retry-After. 0 = no limit.
