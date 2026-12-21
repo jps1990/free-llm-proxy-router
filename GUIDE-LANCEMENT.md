@@ -140,6 +140,16 @@ un lancement sans jeton. Pour un usage local, publie uniquement
 de clés et utilise `--require-auth` pour exiger l'authentification au démarrage.
 Le parcours `pnpm start` utilise déjà cette protection.
 
+**Avant tout tunnel, définis un token.** Le proxy consomme tes quotas : sans token, n'importe
+qui connaissant l'URL du tunnel peut l'utiliser. Mets dans `.env` :
+
+```bash
+PROXY_AUTH_TOKEN=une-longue-chaine-aleatoire
+```
+
+Puis mets ce même token dans Cursor à la place de `unused`, comme clé API. Ne laisse jamais le
+proxy sans token sur une adresse accessible depuis l'extérieur.
+
 ## 4. Vérifier que le proxy répond
 
 Dans un second terminal :
