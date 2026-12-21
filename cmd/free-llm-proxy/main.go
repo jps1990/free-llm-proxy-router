@@ -46,7 +46,7 @@ func main() {
 	root.Flags().BoolVar(&requireAuth, "require-auth", false, "require an API key store or PROXY_AUTH_TOKEN")
 	root.Flags().StringVar(&authKeys, "auth-keys", "", "authenticate against a managed API key store")
 	root.Flags().StringVarP(&stratName, "strategy", "s", "", "override strategy name")
-	root.AddCommand(productionCommand(), localKeysCommand(), auditCommand())
+	root.AddCommand(productionCommand(), localKeysCommand(), auditCommand(), doctorCommand())
 
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
