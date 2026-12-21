@@ -38,6 +38,7 @@ type Server struct {
 	// signatures caches Gemini tool-call thought signatures across requests;
 	// see gemini_signatures.go.
 	signatures *thoughtSignatureCache
+	ollamaGate *ollamaGate
 }
 
 // configState pairs a config with the filters built from it. They are stored
@@ -108,6 +109,7 @@ func NewServer(
 		geminiTracker:      geminiTracker,
 		reliabilityTracker: reliabilityTracker,
 		signatures:         newThoughtSignatureCache(),
+		ollamaGate:         newOllamaGate(),
 	}
 	if err := s.UpdateConfig(cfg); err != nil {
 		return nil, err
@@ -482,22 +484,50 @@ func (s *Server) serveDirectModel(w http.ResponseWriter, r *http.Request, conf *
 
 	found := false
 	est := estimateTokens(req.Messages)
+	var lastResp *Response
+	var lastErr error
 	for _, e := range cat.Entries {
 		if !matchEntry(e, req.Model, targetProvider, targetModel) {
 			continue
 		}
 		found = true
+		var releaseGate func()
+		if cfg.Proxy.SingleModelOllama && s.ollamaGate != nil {
+			if pcfg := findProviderCfg(cfg, e.ProviderID); pcfg != nil && isLoopbackBaseURL(pcfg.BaseURL) {
+				rel, gerr := s.ollamaGate.Acquire(r.Context(), pcfg.BaseURL, e.ModelID, upstreamClient)
+				if gerr != nil {
+					status := http.StatusBadGateway
+					if errors.Is(gerr, context.DeadlineExceeded) {
+						status = http.StatusGatewayTimeout
+					}
+					writeError(w, status, "server_error", "upstream_error",
+						fmt.Sprintf("ollama model lock failed for %s: %v", e.ModelID, gerr))
+					return
+				}
+				releaseGate = rel
+			}
+		}
 		// Same path as the strategy chain: cooldowns, key slots, quotas,
 		// buildBody (max_tokens_cap, service_tier) and accounting.
 		res := chain.attempt(r.Context(), e.ProviderID, e.ModelID, chain.buildBody(e.ProviderID, raw, e.ModelID), est)
 		if res.err != nil {
-			break // request deadline or client gone; the chain below answers 503
+			if releaseGate != nil {
+				releaseGate()
+			}
+			lastErr = res.err
+			break // request deadline or client gone
 		}
 		if res.outcome == outSuccess {
 			resp := res.resp
 			if resp.stream != nil {
+				if releaseGate != nil {
+					resp.stream.onClose(releaseGate)
+				}
 				writeUpstreamStream(w, resp)
 				return
+			}
+			if releaseGate != nil {
+				releaseGate()
 			}
 			if req.Stream {
 				writeCompletionAsSSE(w, resp.Body)
@@ -509,11 +539,36 @@ func (s *Server) serveDirectModel(w http.ResponseWriter, r *http.Request, conf *
 			w.Write(resp.Body)
 			return
 		}
+		if releaseGate != nil {
+			releaseGate()
+		}
+		lastResp = res.resp
+		if res.upstreamErr != nil {
+			lastErr = res.upstreamErr
+		}
 		// Any other outcome — try the next catalog entry.
 	}
 	if !found {
 		writeError(w, http.StatusNotFound, "invalid_request_error", "model_not_found",
 			fmt.Sprintf("model %q not found in free catalog", req.Model))
+		return
+	}
+	if cfg.Proxy.StrictAgents {
+		status := http.StatusBadGateway
+		if errors.Is(lastErr, context.DeadlineExceeded) {
+			status = http.StatusGatewayTimeout
+		}
+		detail := fmt.Sprintf("strict agent model %q failed", req.Model)
+		if lastErr != nil {
+			detail = fmt.Sprintf("strict agent model %q failed: %v", req.Model, lastErr)
+		} else if lastResp != nil {
+			snippet := strings.TrimSpace(string(lastResp.Body))
+			if len(snippet) > 400 {
+				snippet = snippet[:400] + "…"
+			}
+			detail = fmt.Sprintf("strict agent model %q failed (upstream HTTP %d): %s", req.Model, lastResp.StatusCode, snippet)
+		}
+		writeError(w, status, "server_error", "upstream_error", detail)
 		return
 	}
 	// Model found but all direct attempts failed — fall back to strategy chain.

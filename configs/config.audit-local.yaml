@@ -5,6 +5,8 @@ proxy:
   port: 8090
   strategy: reliable
   log_level: info
+  strict_agents: true
+  single_model_ollama: true
   # Profils agent: envoyer model: "<nom>" vers POST /v1/chat/completions
   agents:
     audit-triage:
@@ -16,7 +18,7 @@ proxy:
       model: ollama-local/h4cker/hacker-ai:latest
       defaults:
         temperature: 0.15
-        max_tokens: 4096
+        max_tokens: 2048
     audit-crypto:
       model: ollama-local/C4YP70N1C/neo:latest
       defaults:
@@ -26,17 +28,17 @@ proxy:
       model: ollama-local/xploiter/pentester:v2
       defaults:
         temperature: 0.25
-        max_tokens: 4096
+        max_tokens: 2048
     audit-deep:
       model: ollama-local/CyberCrew/notmythos-8b:3.8-27b-uncensored
       defaults:
         temperature: 0.35
-        max_tokens: 4096
+        max_tokens: 2048
     audit-report:
       model: ollama-local/IHA089/drana-infinity-7b:7b
       defaults:
         temperature: 0.2
-        max_tokens: 8192
+        max_tokens: 6144
 
 catalog:
   path: configs/catalog.audit-local.json

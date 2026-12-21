@@ -16,10 +16,11 @@ import (
 type outcome int
 
 type attemptResult struct {
-	resp    *Response
-	outcome outcome
-	calls   int   // upstream calls made (counted against max_attempts)
-	err     error // set only when ctx ended; the chain must stop
+	resp        *Response
+	outcome     outcome
+	calls       int   // upstream calls made (counted against max_attempts)
+	err         error // set only when ctx ended; the chain must stop
+	upstreamErr error // transport error when ctx did not end (used by strict_agents)
 }
 
 // cooldownKey is the rate-limit cooldown key for one model on one key slot.
@@ -43,15 +44,17 @@ func (fc *FallbackChain) attempt(ctx context.Context, providerID, modelID string
 	if providerCfg == nil {
 		return attemptResult{outcome: outSkipProvider}
 	}
-	if fc.RateLimiter.IsOnCooldown(providerID) {
-		log.Printf("fallback: %s on cooldown — skipping provider", providerID)
-		metrics.Default.Inc("router_skips_total", "provider", providerID, "scope", "provider")
-		return attemptResult{outcome: outSkipProvider}
-	}
-	if fc.RateLimiter.IsOnCooldown(providerID + "/" + modelID) {
-		log.Printf("fallback: %s/%s on cooldown — skipping model", providerID, modelID)
-		metrics.Default.Inc("router_skips_total", "provider", providerID, "scope", "model")
-		return attemptResult{outcome: outSkipModel}
+	if !fc.Cfg.Proxy.StrictAgents {
+		if fc.RateLimiter.IsOnCooldown(providerID) {
+			log.Printf("fallback: %s on cooldown — skipping provider", providerID)
+			metrics.Default.Inc("router_skips_total", "provider", providerID, "scope", "provider")
+			return attemptResult{outcome: outSkipProvider}
+		}
+		if fc.RateLimiter.IsOnCooldown(providerID + "/" + modelID) {
+			log.Printf("fallback: %s/%s on cooldown — skipping model", providerID, modelID)
+			metrics.Default.Inc("router_skips_total", "provider", providerID, "scope", "model")
+			return attemptResult{outcome: outSkipModel}
+		}
 	}
 
 	keys := providerCfg.AllKeys()
@@ -245,14 +248,16 @@ func (fc *FallbackChain) callOnce(ctx context.Context, callCfg config.ProviderCo
 	}
 
 	v := classifyFailure(resp)
-	if v.modelCooldown > 0 {
-		fc.RateLimiter.SetCooldown(providerID+"/"+modelID, time.Now().Add(v.modelCooldown))
-	}
-	if v.countFailure {
-		fc.ReliabilityTracker.Record(providerID, false)
-		if v.coolIfUnreliable && fc.ReliabilityTracker.ShouldCooldown(providerID) {
-			fc.RateLimiter.SetCooldown(providerID, time.Now().Add(unreliableProviderCooldown))
-			log.Printf("fallback: %s reliability below 50%% — short cooldown", providerID)
+	if !fc.Cfg.Proxy.StrictAgents {
+		if v.modelCooldown > 0 {
+			fc.RateLimiter.SetCooldown(providerID+"/"+modelID, time.Now().Add(v.modelCooldown))
+		}
+		if v.countFailure {
+			fc.ReliabilityTracker.Record(providerID, false)
+			if v.coolIfUnreliable && fc.ReliabilityTracker.ShouldCooldown(providerID) {
+				fc.RateLimiter.SetCooldown(providerID, time.Now().Add(unreliableProviderCooldown))
+				log.Printf("fallback: %s reliability below 50%% — short cooldown", providerID)
+			}
 		}
 	}
 	fc.ErrorLog.record(providerID, modelID, resp, err, v.reason)
@@ -260,7 +265,7 @@ func (fc *FallbackChain) callOnce(ctx context.Context, callCfg config.ProviderCo
 		// A 429 is logged by cooldown429 once its cooldown is known.
 		log.Printf("fallback: %s/%s %s%s", providerID, modelID, v.reason, upstreamErrSnippet(resp, err))
 	}
-	return attemptResult{resp: resp, outcome: v.outcome, calls: calls}
+	return attemptResult{resp: resp, outcome: v.outcome, calls: calls, upstreamErr: err}
 }
 
 // sleepCtx waits for d or until ctx ends, whichever comes first.

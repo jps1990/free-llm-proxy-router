@@ -70,6 +70,14 @@ type ProxyConfig struct {
 	// Agents maps profile names to per-agent routing configuration.
 	// An agent sets model: "<profile-name>" and the proxy resolves it here.
 	Agents map[string]AgentProfile `mapstructure:"agents"`
+
+	// StrictAgents disables strategy fallback and cooldowns when a direct
+	// agent-pinned model fails, returning the real upstream error instead.
+	StrictAgents bool `mapstructure:"strict_agents"`
+
+	// SingleModelOllama serializes loopback Ollama requests and sends
+	// keep_alive: 0 to unload the previous model before loading another.
+	SingleModelOllama bool `mapstructure:"single_model_ollama"`
 }
 
 // AgentProfile defines routing behaviour for a named agent.
