@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start the proxy for Cursor with the models scripts/cursor_models.py picked.
-# The access token is created once and reused, so Cursor is configured once.
+# Import the original token once and apply key updates while the proxy runs.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 dir=${CURSOR_PROXY_DIR:-$HOME/.config/free-llm-proxy-router/cursor}
@@ -10,12 +10,17 @@ mkdir -p "$dir"
 # First run, or after deleting cursor.yaml: rescan the providers and re-measure.
 if [ ! -f "$dir/cursor.yaml" ]; then
   cp configs/catalog.json "$dir/scan.json"
-  go run ./cmd/free-llm-scan update -c configs/config.example.yaml --catalog "$dir/scan.json"
-  python3 scripts/cursor_models.py --catalog "$dir/scan.json" --out "$dir"
+  scan=(go run ./cmd/free-llm-scan)
+  if [[ -n "${CURSOR_SCAN_BINARY:-}" ]]; then
+    scan=("$CURSOR_SCAN_BINARY")
+  fi
+  "${scan[@]}" update -c configs/config.example.yaml --catalog "$dir/scan.json"
+  python3 scripts/cursor_models.py --catalog "$dir/scan.json" --out "$dir" --env "${CURSOR_PROVIDER_ENV:-$repo/.env}"
 fi
-[ -s "$dir/token" ] || (umask 077; python3 -c 'import secrets; print("sk-" + secrets.token_hex(24))' > "$dir/token")
-
-go build -o "$dir/free-llm-proxy" ./cmd/free-llm-proxy
+proxy_bin=${CURSOR_PROXY_BINARY:-$dir/free-llm-proxy}
+if [[ -z "${CURSOR_PROXY_BINARY:-}" ]]; then
+  go build -o "$proxy_bin" ./cmd/free-llm-proxy
+fi
+CURSOR_KEYS_BINARY="$proxy_bin" bash "$repo/scripts/cursor-keys.sh" init
 echo "Model (deployment name): jpcode"
-echo "API key: the content of $dir/token"
-PROXY_AUTH_TOKEN=$(cat "$dir/token") exec "$dir/free-llm-proxy" -c "$dir/cursor.yaml" "$@"
+exec "$proxy_bin" -c "$dir/cursor.yaml" "$@" --auth-keys="$dir/access-keys.json" --require-auth

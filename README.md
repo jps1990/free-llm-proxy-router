@@ -336,6 +336,14 @@ proxy:
 
 **It spends your quotas, so it listens on `127.0.0.1` by default.** To reach it from other machines, use `--host 0.0.0.0` *and* set a token. Without one it refuses to start on a non-loopback host; pass `--allow-no-auth` (or set `proxy.allow_no_auth: true`) only if access is already restricted, e.g. by a firewall or VPN. `PROXY_AUTH_TOKEN` in the environment or `.env` overrides `proxy.auth_token`, so the token never has to sit in a config file you might commit (`docker run -e PROXY_AUTH_TOKEN=…` works the same way). The Docker image listens on all interfaces inside the container, so publish its port to `127.0.0.1` as shown above.
 
+> **Docker security:** The published image passes `--allow-no-auth` by default. Publishing with `-p 8080:8080` can expose an unauthenticated proxy to the network, where anyone who reaches it can spend your provider quotas. Bind local deployments with `-p 127.0.0.1:8080:8080`. For a network or tunnel deployment, configure `PROXY_AUTH_TOKEN` or a managed key store and pass `--require-auth` to enforce authentication at startup. See [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/).
+
+### Client request limits
+
+Authenticated clients have a default limit of 30 requests per rolling minute. With a managed key store, each named key has its own configurable limit, including existing keys. Both the OpenAI and Azure OpenAI routes share that key's budget. The proxy returns HTTP 429 and a `Retry-After` header when the limit is reached. Admitted requests log the key's name, without logging its value or hash.
+
+The limit counts incoming authenticated requests per proxy process and resets when the process restarts. Provider quotas, token counts and upstream fallback attempts are tracked independently.
+
 ### Keep the catalog fresh
 
 ```bash
@@ -355,7 +363,19 @@ In Cursor (Settings → Models → Azure OpenAI):
 
 - **Base URL**: the public HTTPS address of the proxy, without a path. Cursor calls it from its own servers, so `localhost` does not work: you need a tunnel that supports streaming. Cloudflare quick tunnels (`trycloudflare.com`) do not support Server-Sent Events; use a named tunnel on your own domain: `scripts/cursor-tunnel.sh llm.example.com` sets one up and starts the proxy behind it.
 - **Deployment name**: `jpcode` (also add it as a custom model)
-- **API key**: the content of `~/.config/free-llm-proxy-router/cursor/token`
+- **API key**: a managed Cursor key. The first launch imports the existing `~/.config/free-llm-proxy-router/cursor/token` as `default`.
+
+The tunnel requires authentication and checks that unauthenticated model requests return HTTP 401 before connecting. Use separate named keys for each client so you can limit or revoke them independently.
+
+```bash
+pnpm tunnel:keys create laptop
+pnpm tunnel:keys limit laptop 10
+pnpm tunnel:keys list
+pnpm tunnel:keys rotate laptop
+pnpm tunnel:keys revoke laptop
+```
+
+Create and rotate print the new secret once. Store it privately and update the client after rotation. Rotation immediately invalidates the former secret and preserves the key's request limit. Revoke a leaked key immediately if its client no longer needs access. The Docker router supports the same operations through `pnpm production keys`.
 
 Your prompts and code are sent to the free providers, so check their data policies first.
 

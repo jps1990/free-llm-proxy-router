@@ -4,8 +4,15 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "start": "make build-proxy && ./bin/free-llm-proxy production start",
+    "stop": "./bin/free-llm-proxy production stop",
+    "production": "./bin/free-llm-proxy production",
     "up": "bash scripts/up.sh",
     "dev": "bash scripts/dev.sh",
+    "tunnel": "bash scripts/cursor-tunnel.sh --existing-route ia.chatprout.com",
+    "tunnel:keys": "bash scripts/cursor-keys.sh",
+    "audit:start": "make build-proxy && ./bin/free-llm-proxy audit start",
+    "audit:scan": "./bin/free-llm-proxy audit scan --root .",
     "tauri": "tauri",
     "desktop:dev": "FREE_LLM_PROXY_BIN=\"$PWD/bin/free-llm-proxy\" tauri dev -- --locked",
     "desktop:build": "tauri build -- --locked"

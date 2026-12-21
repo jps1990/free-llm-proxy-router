@@ -16,7 +16,7 @@ build: ## Build all three binaries
 
 build-proxy: ## Build only the proxy binary
 	@mkdir -p $(BINDIR)
-	$(GOCMD) build $(LDFLAGS) -o $(BINDIR)/free-llm-proxy ./cmd/free-llm-proxy
+	CGO_ENABLED=0 $(GOCMD) build $(LDFLAGS) -o $(BINDIR)/free-llm-proxy ./cmd/free-llm-proxy
 
 build-scan: ## Build only the scan binary
 	@mkdir -p $(BINDIR)

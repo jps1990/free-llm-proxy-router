@@ -3,13 +3,18 @@
 # tunnel. The domain must be on your Cloudflare account. Run again to restart.
 #   scripts/cursor-tunnel.sh ia.example.com
 set -euo pipefail
+existing_route=false
+if [[ "${1:-}" = --existing-route ]]; then
+  existing_route=true
+  shift
+fi
 host=${1:?usage: cursor-tunnel.sh <hostname on your Cloudflare domain>}
 repo=$(cd "$(dirname "$0")/.." && pwd)
-dir=${CURSOR_PROXY_DIR:-$HOME/.config/free-llm-proxy-router/cursor}
 port=${CURSOR_PROXY_PORT:-18787}
 name=${CURSOR_TUNNEL_NAME:-cursor-llm}
 version=2026.12.0 # linux amd64, checksum from the GitHub release
 sha=55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef
+export PATH="$HOME/.local/bin:$PATH"
 
 if ! command -v cloudflared >/dev/null; then
   [ "$(uname -sm)" = "Linux x86_64" ] || { echo "install cloudflared first" >&2; exit 1; }
@@ -23,19 +28,29 @@ if ! command -v cloudflared >/dev/null; then
   export PATH="$HOME/.local/bin:$PATH"
 fi
 
-# Opens a browser once: pick your domain.
-[ -f "$HOME/.cloudflared/cert.pem" ] || cloudflared tunnel login
-cloudflared tunnel info "$name" >/dev/null 2>&1 || cloudflared tunnel create "$name"
-cloudflared tunnel route dns "$name" "$host"
+if $existing_route; then
+  cloudflared tunnel info "$name" >/dev/null
+else
+  # Opens a browser once: pick your domain.
+  [ -f "$HOME/.cloudflared/cert.pem" ] || cloudflared tunnel login
+  cloudflared tunnel info "$name" >/dev/null 2>&1 || cloudflared tunnel create "$name"
+  cloudflared tunnel route dns "$name" "$host"
+fi
 
 # Never publish whatever else already listens on the port.
 if curl -s --noproxy '*' -m 2 "http://127.0.0.1:$port/" >/dev/null; then
   echo "port $port is already in use; set CURSOR_PROXY_PORT" >&2
   exit 1
 fi
-"$repo/scripts/cursor-proxy.sh" -p "$port" &
+bash "$repo/scripts/cursor-proxy.sh" --host 127.0.0.1 -p "$port" &
 proxy=$!
-trap 'kill "$proxy" 2>/dev/null || true' EXIT
+cleanup() {
+  if [[ -n "${connector:-}" ]]; then kill "$connector" 2>/dev/null || true; fi
+  kill "$proxy" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 until curl -s --noproxy '*' -m 2 "http://127.0.0.1:$port/health" >/dev/null; do
   kill -0 "$proxy" 2>/dev/null || { echo "the proxy did not start" >&2; exit 1; }
   sleep 1
@@ -46,5 +61,7 @@ code=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' "http://127.0.0.1:$p
 
 echo "Cursor base URL: https://$host"
 echo "Deployment name: jpcode"
-echo "API key:         the content of $dir/token"
-cloudflared tunnel --url "http://127.0.0.1:$port" run "$name"
+echo "API keys:        pnpm tunnel:keys list"
+cloudflared tunnel --url "http://127.0.0.1:$port" run "$name" &
+connector=$!
+wait "$connector"

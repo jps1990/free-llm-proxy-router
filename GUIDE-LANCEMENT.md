@@ -20,6 +20,9 @@ Toutes les commandes se lancent à la racine du dépôt.
 ```bash
 pnpm run up  # récupère les mises à jour, lance les tests et recompile les binaires
 pnpm dev     # compile et démarre le proxy (127.0.0.1:8080 par défaut)
+pnpm start   # compile et démarre le routeur de production dans Docker
+pnpm audit:start   # 2e routeur Ollama-only sur 127.0.0.1:8090 (audit sécu local)
+pnpm audit:scan    # enchaîne les modèles sécu Ollama sur ce dépôt (voir docs/AUDIT-LOCAL.md)
 ```
 
 - Utilise `pnpm run up` pour mettre à jour le dépôt. La commande intégrée `pnpm up` met à jour les dépendances Node.
@@ -29,6 +32,50 @@ pnpm dev     # compile et démarre le proxy (127.0.0.1:8080 par défaut)
   recompile les trois binaires (proxy, scan et bench).
 - `pnpm dev` recompile le proxy depuis les sources à chaque lancement. Utilise Ctrl+C pour
   l'arrêter. Passe `pnpm dev --port 8081` pour changer de port.
+
+### Production avec Docker
+
+Lance `pnpm start` avec ton compte Linux ayant accès à Docker. La commande construit l’image depuis
+le code de ce checkout et démarre un conteneur en arrière-plan. Le conteneur utilise les clés
+fournisseurs de tes fichiers `.env` habituels et écoute sur `127.0.0.1:8080`.
+Si le port est occupé, lance `pnpm start --port 8081`. Pour arrêter le conteneur, utilise `pnpm stop`.
+
+Le panneau **Clés API privées** permet de créer une clé par client, de remplacer une clé et
+de la révoquer pendant que le routeur roule. Copie chaque nouvelle clé tout de suite. Le
+routeur enregistre son empreinte SHA‑256 dans le volume Docker en mode `0600`.
+Utilise la clé comme jeton Bearer ou dans l’en-tête Azure `api-key`.
+
+```bash
+pnpm production keys create cursor
+pnpm production keys list
+pnpm production keys rotate cursor
+pnpm production keys revoke cursor
+```
+
+`rotate` remplace la valeur immédiatement. Pour une transition sans coupure, crée une deuxième
+clé, teste-la dans ton client, puis révoque l’ancienne. Avec une image Docker antérieure,
+fais `pnpm stop` puis `pnpm start` une fois pour activer la gestion des clés. La clé initiale
+`default` garde sa valeur et reste accessible avec `pnpm production key` jusqu’à son remplacement
+ou sa révocation. Son fichier d’origine reste protégé en `0600`.
+
+Pour servir le routeur même quand ton PC est éteint, lance-le sur une machine Linux qui reste en
+ligne et fais pointer son proxy HTTPS vers le port Docker. Sur un service qui exécute directement
+le binaire, comme Fly.io, crée les clés sur un volume persistant avec
+`free-llm-proxy keys --file /data/access-keys.json create cursor`, puis lance
+`free-llm-proxy --host 0.0.0.0 --port 8080 --auth-keys /data/access-keys.json --require-auth`.
+Avec `--auth-keys`, seules les clés actives de ce registre donnent accès à l’API.
+
+Le panneau **Production** permet de démarrer ou d’arrêter Docker et de copier la clé privée.
+Pour démarrer depuis l’interface sur un autre serveur, configure un contexte Docker SSH avec
+`docker context create mon-serveur --docker host=ssh://utilisateur@serveur`. Dans **Serveur de
+déploiement**, choisis ce contexte et indique l’adresse HTTPS de ton proxy inverse. Le serveur
+doit utiliser la même architecture Linux que le poste qui construit l’image. La commande
+équivalente est `pnpm start --context mon-serveur --url https://routeur.example.com`.
+Chaque contexte possède son propre registre. Ajoute `--context mon-serveur` aux commandes
+`pnpm production keys` pour gérer les clés de ce serveur.
+
+Dans **Routeur distant HTTPS**, tu peux aussi vérifier l’adresse et la clé d’un service existant,
+comme une application Fly.io.
 
 ### Application de bureau Tauri
 
@@ -62,6 +109,36 @@ le modèle `auto`.
 
 Pour le parcours Azure OpenAI de la branche Cursor, consulte la [section Cursor du README](README.md#cursor).
 Ce parcours utilise le déploiement `jpcode` et une adresse HTTPS accessible à Cursor.
+
+Pour `ia.chatprout.com`, lance `pnpm tunnel`. La commande démarre le proxy Cursor sur
+`127.0.0.1:18787` et connecte le tunnel Cloudflare `cursor-llm` avec la route DNS existante.
+Utilise `Ctrl+C` pour l’arrêter. Dans le tableau de bord, **Tunnel Cursor**
+présente déjà l’adresse, le déploiement et le port. Tu peux y démarrer ou arrêter
+le même tunnel et ouvrir la gestion de ses clés. Dans Cursor, conserve l’adresse de base
+`https://ia.chatprout.com` et le déploiement Azure OpenAI `jpcode`.
+
+Le premier lancement importe la clé Cursor existante sous le nom `default`.
+Gère ensuite les clés du tunnel avec `pnpm tunnel:keys list`,
+`pnpm tunnel:keys create laptop`, `pnpm tunnel:keys rotate laptop` et
+`pnpm tunnel:keys revoke laptop`.
+
+Chaque clé, y compris une ancienne clé, dispose par défaut de 30 requêtes par minute
+glissante. Ajuste le plafond d'une clé avec `pnpm tunnel:keys limit laptop 10`.
+La commande `list` affiche les plafonds. Le routeur Docker prend aussi en charge
+`pnpm production keys limit laptop 10`. La limite s'applique à toutes les requêtes
+authentifiées du même processus. Une requête au-delà du plafond reçoit un HTTP 429,
+avec le délai avant le prochain essai dans `Retry-After`. Le compteur repart au
+redémarrage du proxy.
+
+Après une rotation, remplace la clé dans le client dès que la commande affiche la
+nouvelle valeur. L'ancienne est immédiatement refusée. Les journaux d'accès
+identifient la clé par son nom, sans sa valeur ou son empreinte.
+
+**Attention avec l'image Docker publiée.** Son option `--allow-no-auth` autorise
+un lancement sans jeton. Pour un usage local, publie uniquement
+`-p 127.0.0.1:8080:8080`. Pour un accès réseau, configure un jeton ou le registre
+de clés et utilise `--require-auth` pour exiger l'authentification au démarrage.
+Le parcours `pnpm start` utilise déjà cette protection.
 
 ## 4. Vérifier que le proxy répond
 
