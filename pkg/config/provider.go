@@ -121,13 +121,31 @@ func (p *ProviderConfig) AllKeys() []string {
 		keys = append(keys, p.APIKey)
 	}
 	if p.APIKeyEnv != "" {
-		if v := lookupEnv(p.APIKeyEnv); v != "" {
-			keys = append(keys, v)
+		for _, entry := range p.KeyEnvironment() {
+			keys = append(keys, entry.Value)
 		}
-		for i := 2; i <= 9; i++ {
-			if v := lookupEnv(fmt.Sprintf("%s_%d", p.APIKeyEnv, i)); v != "" {
-				keys = append(keys, v)
-			}
+	}
+	return keys
+}
+
+type ProviderKey struct {
+	Name  string
+	Value string
+}
+
+// KeyEnvironment returns the named credentials to pass to a child proxy.
+func (p *ProviderConfig) KeyEnvironment() []ProviderKey {
+	var keys []ProviderKey
+	if p.APIKeyEnv == "" {
+		return keys
+	}
+	for i := 1; i <= 9; i++ {
+		name := p.APIKeyEnv
+		if i > 1 {
+			name = fmt.Sprintf("%s_%d", name, i)
+		}
+		if value := lookupEnv(name); value != "" {
+			keys = append(keys, ProviderKey{Name: name, Value: value})
 		}
 	}
 	return keys

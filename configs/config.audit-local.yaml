@@ -1,0 +1,61 @@
+# Routeur local d'audit sécurité (Ollama uniquement) — port 8090 par défaut.
+# Usage: free-llm-proxy audit start   puis   free-llm-proxy audit scan
+proxy:
+  host: 127.0.0.1
+  port: 8090
+  strategy: reliable
+  log_level: info
+  # Profils agent: envoyer model: "<nom>" vers POST /v1/chat/completions
+  agents:
+    audit-triage:
+      model: ollama-local/IHA089/drana-infinity-3b:3b
+      defaults:
+        temperature: 0.2
+        max_tokens: 2048
+    audit-sast:
+      model: ollama-local/h4cker/hacker-ai:latest
+      defaults:
+        temperature: 0.15
+        max_tokens: 4096
+    audit-crypto:
+      model: ollama-local/C4YP70N1C/neo:latest
+      defaults:
+        temperature: 0.15
+        max_tokens: 4096
+    audit-redteam:
+      model: ollama-local/xploiter/pentester:v2
+      defaults:
+        temperature: 0.25
+        max_tokens: 4096
+    audit-deep:
+      model: ollama-local/CyberCrew/notmythos-8b:3.8-27b-uncensored
+      defaults:
+        temperature: 0.35
+        max_tokens: 4096
+    audit-report:
+      model: ollama-local/IHA089/drana-infinity-7b:7b
+      defaults:
+        temperature: 0.2
+        max_tokens: 8192
+
+catalog:
+  path: configs/catalog.audit-local.json
+  max_age_hours: 8760
+  auto_scan_on_start: false
+  git_sync:
+    enabled: false
+
+fallback:
+  request_timeout: 45m
+  max_attempts: 2
+
+providers:
+  - id: ollama-local
+    name: "Local Ollama"
+    base_url: "http://127.0.0.1:11434/v1"
+    api_key: "ollama"
+    enabled: true
+    priority: 1
+    timeout: 15m
+    discovery:
+      all_free: true

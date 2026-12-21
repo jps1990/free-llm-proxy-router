@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "updated_at": "2025-12-15T00:00:00Z",
+  "entries": [
+    {
+      "provider_id": "ollama-local",
+      "model_id": "IHA089/drana-infinity-3b:3b",
+      "is_free": true,
+      "tier_type": "free",
+      "context_window": 32768
+    },
+    {
+      "provider_id": "ollama-local",
+      "model_id": "h4cker/hacker-ai:latest",
+      "is_free": true,
+      "tier_type": "free",
+      "context_window": 8192
+    },
+    {
+      "provider_id": "ollama-local",
+      "model_id": "C4YP70N1C/neo:latest",
+      "is_free": true,
+      "tier_type": "free",
+      "context_window": 32768
+    },
+    {
+      "provider_id": "ollama-local",
+      "model_id": "xploiter/pentester:v2",
+      "is_free": true,
+      "tier_type": "free",
+      "context_window": 8192
+    },
+    {
+      "provider_id": "ollama-local",
+      "model_id": "CyberCrew/notmythos-8b:3.8-27b-uncensored",
+      "is_free": true,
+      "tier_type": "free",
+      "context_window": 8192
+    },
+    {
+      "provider_id": "ollama-local",
+      "model_id": "IHA089/drana-infinity-7b:7b",
+      "is_free": true,
+      "tier_type": "free",
+      "context_window": 32768
+    }
+  ]
+}

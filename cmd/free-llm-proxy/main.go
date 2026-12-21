@@ -29,6 +29,8 @@ var (
 	port        int
 	stratName   string
 	allowNoAuth bool
+	requireAuth bool
+	authKeys    string
 )
 
 func main() {
@@ -41,7 +43,10 @@ func main() {
 	root.Flags().StringVar(&host, "host", "", "override listen address (default from config: 127.0.0.1; use 0.0.0.0 to expose)")
 	root.Flags().IntVarP(&port, "port", "p", 0, "override proxy port (default from config: 8080)")
 	root.Flags().BoolVar(&allowNoAuth, "allow-no-auth", false, "allow a non-loopback --host without proxy.auth_token (access must be restricted some other way)")
+	root.Flags().BoolVar(&requireAuth, "require-auth", false, "require an API key store or PROXY_AUTH_TOKEN")
+	root.Flags().StringVar(&authKeys, "auth-keys", "", "authenticate against a managed API key store")
 	root.Flags().StringVarP(&stratName, "strategy", "s", "", "override strategy name")
+	root.AddCommand(productionCommand(), localKeysCommand(), auditCommand())
 
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -66,6 +71,12 @@ func runProxy(cmd *cobra.Command, args []string) error {
 	}
 	if allowNoAuth {
 		cfg.Proxy.AllowNoAuth = true
+	}
+	if authKeys != "" {
+		cfg.Proxy.AuthKeysFile = authKeys
+	}
+	if requireAuth && strings.TrimSpace(cfg.Proxy.AuthToken) == "" && cfg.Proxy.AuthKeysFile == "" {
+		return fmt.Errorf("production requires PROXY_AUTH_TOKEN or proxy.auth_token")
 	}
 
 	// Load model catalog (bundled catalog.json until the first scan writes cfg.Catalog.Path).

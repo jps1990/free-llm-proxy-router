@@ -1,9 +1,13 @@
 package proxy
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"log"
 	"net/http"
 	"time"
+
+	"github.com/kaiser-data/free-llm-proxy-router/pkg/accesskeys"
 )
 
 // authMiddleware checks the optional proxy auth token.
@@ -13,11 +17,35 @@ func authMiddleware(token string, next http.Handler) http.Handler {
 	if token == "" {
 		return next
 	}
+	rawToken := sha256.Sum256([]byte(token))
+	bearerToken := sha256.Sum256([]byte("Bearer " + token))
+	limiter := newClientRateLimiter()
+	key := accesskeys.Key{Name: "default", RequestsPerMinute: accesskeys.DefaultRequestsPerMinute}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got := r.Header.Get("Authorization")
-		// "api-key" is how Azure OpenAI clients send it.
-		if got == "Bearer "+token || got == token || r.Header.Get("api-key") == token {
-			next.ServeHTTP(w, r)
+		auth := sha256.Sum256([]byte(r.Header.Get("Authorization")))
+		azure := sha256.Sum256([]byte(r.Header.Get("api-key")))
+		allowed := subtle.ConstantTimeCompare(auth[:], bearerToken[:]) |
+			subtle.ConstantTimeCompare(auth[:], rawToken[:]) |
+			subtle.ConstantTimeCompare(azure[:], rawToken[:])
+		if allowed == 1 {
+			if limiter.allow(w, key) {
+				log.Printf("client_key=%q outcome=admitted", key.Name)
+				next.ServeHTTP(w, r)
+			}
+			return
+		}
+		writeError(w, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "invalid or missing proxy auth token")
+	})
+}
+
+func managedAuthMiddleware(store accesskeys.Store, next http.Handler) http.Handler {
+	limiter := newClientRateLimiter()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if key, ok := store.Authenticate(r.Header.Get("Authorization"), r.Header.Get("api-key")); ok {
+			if limiter.allow(w, key) {
+				log.Printf("client_key=%q outcome=admitted", key.Name)
+				next.ServeHTTP(w, r)
+			}
 			return
 		}
 		writeError(w, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "invalid or missing proxy auth token")

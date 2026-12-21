@@ -39,9 +39,10 @@ type FilterConfig struct {
 type ProxyConfig struct {
 	// Host is the listen address. Default 127.0.0.1: the proxy spends your
 	// provider quotas, so exposing it to the network is opt-in.
-	Host      string `mapstructure:"host"`
-	Port      int    `mapstructure:"port"`
-	AuthToken string `mapstructure:"auth_token"`
+	Host         string `mapstructure:"host"`
+	Port         int    `mapstructure:"port"`
+	AuthToken    string `mapstructure:"auth_token"`
+	AuthKeysFile string `mapstructure:"auth_keys_file"`
 	// AllowNoAuth lets the proxy listen on a non-loopback host without
 	// auth_token. Off by default: an exposed, tokenless proxy lets anyone who
 	// can reach the port spend your provider quotas. The Docker image sets it
@@ -213,6 +214,9 @@ func Load(path string) (*Config, error) {
 	// the override is explicit.
 	if v := lookupEnv("PROXY_AUTH_TOKEN"); v != "" {
 		cfg.Proxy.AuthToken = v
+	}
+	if v := lookupEnv("PROXY_AUTH_KEYS_FILE"); v != "" {
+		cfg.Proxy.AuthKeysFile = expandHome(v)
 	}
 
 	mu.Lock()
