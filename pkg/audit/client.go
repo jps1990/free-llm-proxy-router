@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Client talks to the audit proxy (OpenAI-compatible).
+// Client talks to an OpenAI-compatible proxy (local audit router :8090 or main :8080).
 type Client struct {
 	BaseURL    string
 	HTTPClient *http.Client
@@ -27,7 +27,7 @@ func NewClient(baseURL string) *Client {
 	}
 }
 
-// Healthy reports whether the audit proxy answers /health.
+// Healthy reports whether the proxy answers /health with HTTP 200.
 func (c *Client) Healthy(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/health", nil)
 	if err != nil {
@@ -54,6 +54,7 @@ type chatRequest struct {
 	Messages    []chatMessage `json:"messages"`
 	Stream      bool          `json:"stream"`
 	Temperature float64       `json:"temperature,omitempty"`
+	MaxTokens   int           `json:"max_tokens,omitempty"`
 }
 
 type chatResponse struct {
@@ -67,11 +68,12 @@ type chatResponse struct {
 	} `json:"error"`
 }
 
-// Complete runs one agent profile (model name = agent id in config).
-func (c *Client) Complete(ctx context.Context, agent, system, user string) (string, error) {
+// Complete runs one agent profile or model name with an explicit output token budget.
+func (c *Client) Complete(ctx context.Context, model, system, user string, maxTokens int) (string, error) {
 	body := chatRequest{
-		Model:  agent,
-		Stream: false,
+		Model:     model,
+		Stream:    false,
+		MaxTokens: maxTokens,
 		Messages: []chatMessage{
 			{Role: "system", Content: system},
 			{Role: "user", Content: user},

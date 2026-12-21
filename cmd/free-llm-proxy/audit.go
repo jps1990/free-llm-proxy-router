@@ -62,17 +62,18 @@ func auditScanCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			path, err := audit.Run(ctx, audit.ScanOptions{
-				Root:     root,
-				ProxyURL: proxyURL,
-				OutDir:   outDir,
-				MaxFiles: maxFiles,
-				Roles:    roles,
+			res, err := audit.Run(ctx, audit.ScanOptions{
+				Root:          root,
+				ProxyURL:      proxyURL,
+				OutDir:        outDir,
+				MaxFiles:      maxFiles,
+				Roles:         roles,
+				PassiveChecks: true,
 			})
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Rapport écrit: %s\n", path)
+			fmt.Fprintf(cmd.OutOrStdout(), "Rapport écrit: %s\n", res.ReportPath)
 			return nil
 		},
 	}

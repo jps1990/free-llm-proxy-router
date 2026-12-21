@@ -2,25 +2,87 @@ package audit
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
 
-// ScanOptions controls a full multi-role audit run.
+// ScanOptions controls a sequential multi-model defensive audit run.
 type ScanOptions struct {
-	Root     string
-	ProxyURL string
-	OutDir   string
-	MaxFiles int
+	Root          string
+	ProxyURL      string
+	OllamaURL     string
+	SkipOllama    bool // skip Ollama preflight/unload (e.g. when using fast cloud router :8080)
+	SkillsDir     string
+	OutDir        string
+	ResumeDir     string
+	LocalURL      string // optional loopback dev server URL for passive HTTP header checks
+	PassiveChecks bool
+	SkipHeavy     bool
+	MaxFiles      int
 	// Roles filters pipeline steps by Role.ID; empty = all.
 	Roles []string
+	// ModelOverrides optionally overrides the proxy model/agent sent per Role.ID
+	// (e.g. "sast": "ollama-local/qwen2.5-coder:7b" or "sast": "coding").
+	ModelOverrides map[string]string
+	// Progress receives structured lifecycle events during the scan.
+	Progress func(ProgressEvent)
 }
 
-// Run executes the role pipeline and writes a markdown report.
-func Run(ctx context.Context, opt ScanOptions) (reportPath string, err error) {
+// ProgressEvent describes one step in the audit pipeline for CLI/UI consumers.
+type ProgressEvent struct {
+	Type           string   `json:"type"` // preflight | passive_checks | role_start | batch_start | role_done | role_skipped | model_unloaded | done | error
+	Role           string   `json:"role,omitempty"`
+	Model          string   `json:"model,omitempty"`
+	Batch          int      `json:"batch,omitempty"`
+	TotalBatches   int      `json:"total_batches,omitempty"`
+	Message        string   `json:"message,omitempty"`
+	RunDir         string   `json:"run_dir,omitempty"`
+	ReportPath     string   `json:"report_path,omitempty"`
+	CompletedRoles []string `json:"completed_roles,omitempty"`
+	Timestamp      string   `json:"timestamp"`
+}
+
+// RunStatus is persisted to status.json inside the run directory.
+type RunStatus struct {
+	State          string   `json:"state"` // running | done | error
+	Root           string   `json:"root"`
+	CurrentRole    string   `json:"current_role,omitempty"`
+	Batch          int      `json:"batch,omitempty"`
+	TotalBatches   int      `json:"total_batches,omitempty"`
+	CompletedRoles []string `json:"completed_roles"`
+	SkippedRoles   []string `json:"skipped_roles,omitempty"`
+	Warnings       []string `json:"warnings,omitempty"`
+	RunDir         string   `json:"run_dir"`
+	ReportPath     string   `json:"report_path,omitempty"`
+	Error          string   `json:"error,omitempty"`
+	UpdatedAt      string   `json:"updated_at"`
+}
+
+// FindingEntry is a structured summary entry written to findings.json.
+type FindingEntry struct {
+	Role     string `json:"role"`
+	Model    string `json:"model"`
+	Severity string `json:"severity"`
+	Summary  string `json:"summary"`
+}
+
+// RunResult summarizes a completed (or partially checkpointed) audit run.
+type RunResult struct {
+	RunDir         string
+	ReportPath     string
+	CompletedRoles []string
+	Warnings       []string
+}
+
+// Run executes the sequential skill-backed audit pipeline and writes per-role
+// checkpoints, status.json, findings.json, and report.md.
+func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
+	var res RunResult
 	if opt.Root == "" {
 		opt.Root = "."
 	}
@@ -36,105 +98,449 @@ func Run(ctx context.Context, opt ScanOptions) (reportPath string, err error) {
 
 	root, err := filepath.Abs(opt.Root)
 	if err != nil {
-		return "", err
+		return res, err
 	}
 
+	emit := func(ev ProgressEvent) {
+		ev.Timestamp = time.Now().UTC().Format(time.RFC3339)
+		if opt.Progress != nil {
+			opt.Progress(ev)
+		}
+	}
+
+	allRoles, err := LoadSkills(opt.SkillsDir)
+	if err != nil {
+		return res, fmt.Errorf("load skills: %w", err)
+	}
+	roles := filterRolesFrom(allRoles, opt.Roles)
+
+	// Apply heavy-model skip and per-role overrides before preflight.
+	var activeRoles []Role
+	var skippedRoles []string
+	for _, r := range roles {
+		if r.Heavy && opt.SkipHeavy {
+			skippedRoles = append(skippedRoles, r.ID)
+			w := fmt.Sprintf("rôle lourd %q (%s) ignoré (--skip-heavy)", r.ID, r.Model)
+			res.Warnings = append(res.Warnings, w)
+			emit(ProgressEvent{Type: "role_skipped", Role: r.ID, Model: r.Model, Message: w})
+			continue
+		}
+		if override, ok := opt.ModelOverrides[r.ID]; ok && strings.TrimSpace(override) != "" {
+			r.Agent = strings.TrimSpace(override)
+			r.Model = strings.TrimPrefix(strings.TrimSpace(override), "ollama-local/")
+		}
+		activeRoles = append(activeRoles, r)
+	}
+	if len(activeRoles) == 0 {
+		return res, fmt.Errorf("no audit roles selected after filtering")
+	}
+
+	// Preflight proxy health.
 	cli := NewClient(opt.ProxyURL)
 	if err := cli.Healthy(ctx); err != nil {
-		return "", fmt.Errorf("audit proxy not reachable at %s: %w (run: free-llm-proxy audit start)", opt.ProxyURL, err)
+		return res, fmt.Errorf("audit proxy not reachable at %s: %w (run: free-llm-proxy audit start)", opt.ProxyURL, err)
 	}
 
+	// Preflight Ollama installed models & RAM headroom when using Ollama.
+	var ollama *OllamaClient
+	if !opt.SkipOllama {
+		ollama = NewOllamaClient(opt.OllamaURL)
+		tags, err := ollama.Tags(ctx)
+		if err != nil {
+			return res, fmt.Errorf("ollama unreachable at %s: %w (start Ollama or pass --skip-ollama)", ollama.BaseURL, err)
+		}
+		availRAM := AvailableRAMBytes()
+		var missing []string
+		for _, r := range activeRoles {
+			if _, overridden := opt.ModelOverrides[r.ID]; overridden && !strings.Contains(r.Model, ":") {
+				continue // strategy name override (e.g. "coding")
+			}
+			tag, ok := HasTag(tags, r.Model)
+			if !ok {
+				missing = append(missing, r.Model)
+				continue
+			}
+			if availRAM > 0 && tag.Size > 0 && uint64(tag.Size) > availRAM {
+				res.Warnings = append(res.Warnings, fmt.Sprintf(
+					"RAM disponible (%.1f Go) inférieure à la taille de %s (%.1f Go) — utilisez --skip-heavy si Ollama manque de mémoire",
+					float64(availRAM)/(1<<30), r.Model, float64(tag.Size)/(1<<30),
+				))
+			}
+		}
+		if len(missing) > 0 {
+			var cmds []string
+			for _, m := range missing {
+				cmds = append(cmds, "ollama pull "+m)
+			}
+			return res, fmt.Errorf("modèles Ollama manquants: %s — installez-les avec: %s", strings.Join(missing, ", "), strings.Join(cmds, " && "))
+		}
+		emit(ProgressEvent{Type: "preflight", Message: fmt.Sprintf("Ollama prêt (%d rôles sélectionnés)", len(activeRoles))})
+	} else {
+		emit(ProgressEvent{Type: "preflight", Message: fmt.Sprintf("Mode routeur direct sans preflight Ollama (%d rôles)", len(activeRoles))})
+	}
+
+	// Prepare or resume run directory.
+	runDir := opt.ResumeDir
+	if runDir == "" {
+		repoSlug := sanitizeSlug(filepath.Base(root))
+		runDir = filepath.Join(opt.OutDir, fmt.Sprintf("%s-%s", repoSlug, time.Now().Format("2006-01-02-150405")))
+	}
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		return res, err
+	}
+	res.RunDir = runDir
+
+	status := RunStatus{
+		State:        "running",
+		Root:         root,
+		SkippedRoles: skippedRoles,
+		Warnings:     res.Warnings,
+		RunDir:       runDir,
+	}
+	saveStatus := func() {
+		status.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		if b, err := json.MarshalIndent(status, "", "  "); err == nil {
+			_ = os.WriteFile(filepath.Join(runDir, "status.json"), b, 0o644)
+		}
+	}
+	saveStatus()
+
+	// Collect repo paths (Expo / WebApp prioritized, symlink-safe).
 	paths, err := CollectPaths(root, opt.MaxFiles)
 	if err != nil {
-		return "", err
+		status.State = "error"
+		status.Error = err.Error()
+		saveStatus()
+		return res, err
 	}
 	if len(paths) == 0 {
-		return "", fmt.Errorf("no source files collected under %s", root)
+		err = fmt.Errorf("no source files collected under %s", root)
+		status.State = "error"
+		status.Error = err.Error()
+		saveStatus()
+		return res, err
 	}
 
-	roles := filterRoles(opt.Roles)
-	var log strings.Builder
-	log.WriteString(fmt.Sprintf("# Audit local — %s\n\n", root))
-	log.WriteString(fmt.Sprintf("Fichiers inventoriés: %d (max analysés en profondeur: %d)\n\n", len(paths), opt.MaxFiles))
+	// Passive local pre-checks (reused on resume if already present).
+	passivePath := filepath.Join(runDir, "00-passive-checks.md")
+	passiveMD := ""
+	if opt.ResumeDir != "" {
+		if existing, rerr := os.ReadFile(passivePath); rerr == nil {
+			passiveMD = string(existing)
+		}
+	}
+	if passiveMD == "" {
+		emit(ProgressEvent{Type: "passive_checks", RunDir: runDir, Message: "Exécution des contrôles passifs locaux…"})
+		passiveRes, perr := RunPassiveChecks(ctx, PassiveCheckOptions{
+			Root:     root,
+			LocalURL: opt.LocalURL,
+			Enabled:  opt.PassiveChecks,
+		})
+		if perr != nil {
+			status.State = "error"
+			status.Error = perr.Error()
+			saveStatus()
+			return res, perr
+		}
+		passiveMD = passiveRes.FormatMarkdown()
+		_ = os.WriteFile(passivePath, []byte(passiveMD), 0o644)
+	}
+
+	var reportLog strings.Builder
+	reportLog.WriteString(fmt.Sprintf("# Audit de sécurité défensif — %s\n\n", root))
+	reportLog.WriteString(fmt.Sprintf("- Fichiers inventoriés : %d (max analysés en profondeur : %d)\n", len(paths), opt.MaxFiles))
+	if len(res.Warnings) > 0 {
+		reportLog.WriteString("- Avertissements :\n")
+		for _, w := range res.Warnings {
+			reportLog.WriteString("  - " + w + "\n")
+		}
+	}
+	reportLog.WriteString("\n" + passiveMD + "\n")
 
 	manifest := strings.Join(paths, "\n")
-	triageOut := ""
 	analyzePaths := paths
 	if len(paths) > opt.MaxFiles {
 		analyzePaths = paths[:opt.MaxFiles]
 	}
 
-	for _, role := range roles {
+	var allFindings []FindingEntry
+	roleOutputs := map[string]string{}
+
+	for _, role := range activeRoles {
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			status.State = "error"
+			status.Error = ctx.Err().Error()
+			saveStatus()
+			return res, ctx.Err()
 		default:
 		}
 
-		var user string
-		switch role.ID {
-		case "triage":
-			user = fmt.Sprintf("Dépôt: %s\n\nListe des chemins:\n%s", root, manifest)
-		case "sast", "crypto":
-			var b strings.Builder
-			b.WriteString("Contexte cumulé des étapes précédentes:\n")
-			b.WriteString(log.String())
-			b.WriteString("\n\nExtraits de code (un bloc par fichier):\n")
-			for _, p := range analyzePaths {
-				snip, err := ReadSnippet(root, p, 8*1024)
-				if err != nil {
-					continue
+		checkpointFile := filepath.Join(runDir, fmt.Sprintf("%02d-%s.md", role.Order, role.ID))
+		if opt.ResumeDir != "" {
+			if existing, rerr := os.ReadFile(checkpointFile); rerr == nil && len(strings.TrimSpace(string(existing))) > 0 {
+				out := string(existing)
+				roleOutputs[role.ID] = out
+				reportLog.WriteString(fmt.Sprintf("\n\n## %s — %s\n\n%s\n", role.ID, role.Title, out))
+				allFindings = append(allFindings, extractFindings(role.ID, role.Model, out)...)
+				res.CompletedRoles = append(res.CompletedRoles, role.ID)
+				status.CompletedRoles = res.CompletedRoles
+				if role.ID == "triage" {
+					if picked := pickPathsFromTriage(analyzePaths, out, opt.MaxFiles); len(picked) > 0 {
+						analyzePaths = picked
+					}
 				}
-				b.WriteString(fmt.Sprintf("\n--- FILE: %s ---\n%s\n", p, snip))
+				emit(ProgressEvent{Type: "role_done", Role: role.ID, Model: role.Model, RunDir: runDir, CompletedRoles: res.CompletedRoles, Message: "Repris depuis checkpoint"})
+				saveStatus()
+				continue
 			}
-			user = b.String()
-		case "redteam", "deep", "report":
-			user = fmt.Sprintf("Dépôt: %s\n\nJournal d'audit à synthétiser:\n\n%s", root, log.String())
-		default:
-			user = log.String()
 		}
 
-		fmt.Fprintf(os.Stderr, "audit: rôle %s (%s)…\n", role.ID, role.Title)
-		out, err := cli.Complete(ctx, role.Agent, role.SystemBrief, user)
-		if err != nil {
-			return "", fmt.Errorf("role %s: %w", role.ID, err)
+		// Re-verify Ollama is still alive before starting the next role.
+		if ollama != nil {
+			if err := ollama.Reachable(ctx); err != nil {
+				err = fmt.Errorf("role %s: Ollama stopped/unreachable at %s: %w (checkpoints saved in %s)", role.ID, ollama.BaseURL, err, runDir)
+				status.State = "error"
+				status.CurrentRole = role.ID
+				status.Error = err.Error()
+				saveStatus()
+				emit(ProgressEvent{Type: "error", Role: role.ID, RunDir: runDir, Message: err.Error()})
+				return res, err
+			}
 		}
-		log.WriteString(fmt.Sprintf("\n\n## %s — %s\n\n%s\n", role.ID, role.Title, out))
+
+		status.CurrentRole = role.ID
+		status.Batch = 1
+		status.TotalBatches = 1
+		saveStatus()
+		emit(ProgressEvent{Type: "role_start", Role: role.ID, Model: role.Model, RunDir: runDir, Message: role.Title})
+
+		out, runErr := executeRole(ctx, cli, root, manifest, passiveMD, roleOutputs, analyzePaths, role, func(batch, total int) {
+			status.Batch = batch
+			status.TotalBatches = total
+			saveStatus()
+			emit(ProgressEvent{
+				Type:         "batch_start",
+				Role:         role.ID,
+				Model:        role.Model,
+				Batch:        batch,
+				TotalBatches: total,
+				RunDir:       runDir,
+				Message:      fmt.Sprintf("%s — lot %d/%d", role.Title, batch, total),
+			})
+		})
+
+		// Always unload the finished Ollama model before moving to the next role.
+		if ollama != nil {
+			_ = ollama.Unload(context.Background(), role.Model)
+			emit(ProgressEvent{Type: "model_unloaded", Role: role.ID, Model: role.Model, RunDir: runDir})
+		}
+
+		if runErr != nil {
+			err = fmt.Errorf("role %s: %w", role.ID, runErr)
+			status.State = "error"
+			status.Error = err.Error()
+			saveStatus()
+			emit(ProgressEvent{Type: "error", Role: role.ID, RunDir: runDir, Message: err.Error()})
+			return res, err
+		}
+
+		_ = os.WriteFile(checkpointFile, []byte(out), 0o644)
+		roleOutputs[role.ID] = out
+		reportLog.WriteString(fmt.Sprintf("\n\n## %s — %s\n\n%s\n", role.ID, role.Title, out))
+		allFindings = append(allFindings, extractFindings(role.ID, role.Model, out)...)
+		if fb, ferr := json.MarshalIndent(allFindings, "", "  "); ferr == nil {
+			_ = os.WriteFile(filepath.Join(runDir, "findings.json"), fb, 0o644)
+		}
+
+		res.CompletedRoles = append(res.CompletedRoles, role.ID)
+		status.CompletedRoles = res.CompletedRoles
 		if role.ID == "triage" {
-			triageOut = out
-			if picked := pickPathsFromTriage(analyzePaths, triageOut, opt.MaxFiles); len(picked) > 0 {
+			if picked := pickPathsFromTriage(analyzePaths, out, opt.MaxFiles); len(picked) > 0 {
 				analyzePaths = picked
 			}
 		}
+		saveStatus()
+		emit(ProgressEvent{Type: "role_done", Role: role.ID, Model: role.Model, RunDir: runDir, CompletedRoles: res.CompletedRoles, Message: "Terminé"})
 	}
 
-	if err := os.MkdirAll(opt.OutDir, 0o755); err != nil {
-		return "", err
+	// Always write findings.json even if 0 structured lines matched.
+	if allFindings == nil {
+		allFindings = []FindingEntry{}
 	}
-	name := fmt.Sprintf("audit-%s.md", time.Now().Format("2006-01-02-150405"))
-	reportPath = filepath.Join(opt.OutDir, name)
-	if err := os.WriteFile(reportPath, []byte(log.String()), 0o644); err != nil {
-		return "", err
+	if fb, ferr := json.MarshalIndent(allFindings, "", "  "); ferr == nil {
+		_ = os.WriteFile(filepath.Join(runDir, "findings.json"), fb, 0o644)
 	}
-	return reportPath, nil
+
+	reportPath := filepath.Join(runDir, "report.md")
+	if err := os.WriteFile(reportPath, []byte(reportLog.String()), 0o644); err != nil {
+		return res, err
+	}
+	res.ReportPath = reportPath
+	status.State = "done"
+	status.CurrentRole = ""
+	status.ReportPath = reportPath
+	saveStatus()
+	emit(ProgressEvent{Type: "done", RunDir: runDir, ReportPath: reportPath, CompletedRoles: res.CompletedRoles, Message: "Audit terminé"})
+	return res, nil
 }
 
-func filterRoles(want []string) []Role {
+func executeRole(
+	ctx context.Context,
+	cli *Client,
+	root, manifest, passiveMD string,
+	roleOutputs map[string]string,
+	analyzePaths []string,
+	role Role,
+	onBatch func(batch, total int),
+) (string, error) {
+	budget := role.ContextBudgetChars
+	if budget <= 2000 {
+		budget = 8000
+	}
+
+	switch role.Mode {
+	case "manifest":
+		header := fmt.Sprintf("Dépôt: %s\n\n%s\n\nListe des chemins:\n", root, trimTo(passiveMD, budget/3))
+		rem := budget - len(header)
+		if rem < 1024 {
+			rem = 1024
+		}
+		user := header + trimTo(manifest, rem)
+		return cli.Complete(ctx, role.Agent, role.SystemBrief, user, role.MaxOutputTokens)
+
+	case "batched_code":
+		prefixBudget := budget / 4
+		if prefixBudget > 3000 {
+			prefixBudget = 3000
+		}
+		var prefix strings.Builder
+		prefix.WriteString(fmt.Sprintf("Dépôt: %s\n", root))
+		if passiveMD != "" {
+			prefix.WriteString(trimTo(passiveMD, prefixBudget/2))
+			prefix.WriteString("\n")
+		}
+		if triage, ok := roleOutputs["triage"]; ok && triage != "" {
+			prefix.WriteString("Résumé triage:\n")
+			prefix.WriteString(trimTo(triage, prefixBudget/2))
+			prefix.WriteString("\n")
+		}
+		prefixStr := prefix.String()
+		codeBudget := budget - len(prefixStr) - 256
+		if codeBudget < 1500 {
+			codeBudget = 1500
+		}
+		maxSnippet := codeBudget - 128
+		if maxSnippet > 6*1024 {
+			maxSnippet = 6 * 1024
+		}
+		if maxSnippet < 512 {
+			maxSnippet = 512
+		}
+
+		batches := buildFileBatches(root, analyzePaths, codeBudget, maxSnippet)
+		if len(batches) == 0 {
+			return "Aucun fichier lisible à analyser.", nil
+		}
+		var parts []string
+		for i, batch := range batches {
+			if onBatch != nil {
+				onBatch(i+1, len(batches))
+			}
+			user := fmt.Sprintf("%s\nLot %d/%d — Extraits de code:\n%s", prefixStr, i+1, len(batches), batch)
+			out, err := cli.Complete(ctx, role.Agent, role.SystemBrief, user, role.MaxOutputTokens)
+			if err != nil {
+				return "", fmt.Errorf("batch %d/%d: %w", i+1, len(batches), err)
+			}
+			if len(batches) > 1 {
+				parts = append(parts, fmt.Sprintf("### Lot %d/%d\n\n%s", i+1, len(batches), out))
+			} else {
+				parts = append(parts, out)
+			}
+		}
+		return strings.Join(parts, "\n\n"), nil
+
+	default: // synthesis
+		digest := buildSynthesisDigest(root, passiveMD, roleOutputs, budget)
+		return cli.Complete(ctx, role.Agent, role.SystemBrief, digest, role.MaxOutputTokens)
+	}
+}
+
+func buildFileBatches(root string, paths []string, codeBudget, maxSnippet int) []string {
+	var batches []string
+	var cur strings.Builder
+	for _, p := range paths {
+		snip, err := ReadSnippet(root, p, maxSnippet)
+		if err != nil || strings.TrimSpace(snip) == "" {
+			continue
+		}
+		block := fmt.Sprintf("\n--- FILE: %s ---\n%s\n", p, snip)
+		if len(block) > codeBudget {
+			block = block[:codeBudget] + "\n… [tronqué]\n"
+		}
+		if cur.Len() > 0 && cur.Len()+len(block) > codeBudget {
+			batches = append(batches, cur.String())
+			cur.Reset()
+		}
+		cur.WriteString(block)
+	}
+	if cur.Len() > 0 {
+		batches = append(batches, cur.String())
+	}
+	return batches
+}
+
+func buildSynthesisDigest(root, passiveMD string, roleOutputs map[string]string, budget int) string {
+	order := []string{"triage", "sast", "crypto", "redteam", "deep"}
+	var sections []string
+	if passiveMD != "" {
+		sections = append(sections, passiveMD)
+	}
+	for _, id := range order {
+		if txt := strings.TrimSpace(roleOutputs[id]); txt != "" {
+			sections = append(sections, fmt.Sprintf("## Étape %s\n\n%s", id, txt))
+		}
+	}
+	header := fmt.Sprintf("Dépôt: %s\n\nSynthèse des étapes précédentes:\n\n", root)
+	if len(sections) == 0 {
+		return header + "(aucune étape précédente)"
+	}
+	perSection := (budget - len(header)) / len(sections)
+	if perSection < 1000 {
+		perSection = 1000
+	}
+	var b strings.Builder
+	b.WriteString(header)
+	for _, s := range sections {
+		b.WriteString(trimTo(s, perSection))
+		b.WriteString("\n\n")
+	}
+	return trimTo(b.String(), budget)
+}
+
+func trimTo(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	return s[:max] + "\n… [tronqué]\n"
+}
+
+func filterRolesFrom(all []Role, want []string) []Role {
 	if len(want) == 0 {
-		return Pipeline
+		return all
 	}
 	set := make(map[string]bool, len(want))
 	for _, id := range want {
 		set[strings.TrimSpace(id)] = true
 	}
 	var out []Role
-	for _, r := range Pipeline {
+	for _, r := range all {
 		if set[r.ID] {
 			out = append(out, r)
 		}
 	}
 	if len(out) == 0 {
-		return Pipeline
+		return all
 	}
 	return out
 }
@@ -156,4 +562,46 @@ func pickPathsFromTriage(fallback []string, triage string, max int) []string {
 		picked = picked[:max]
 	}
 	return picked
+}
+
+var severityLineRe = regexp.MustCompile(`(?i)\b(critique|critical|haute|high|moyenne|medium|basse|low)\b`)
+
+func extractFindings(roleID, model, markdown string) []FindingEntry {
+	var out []FindingEntry
+	for _, rawLine := range strings.Split(markdown, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if len(line) < 12 {
+			continue
+		}
+		if !(strings.HasPrefix(line, "-") || strings.HasPrefix(line, "*") || strings.HasPrefix(line, "|")) {
+			continue
+		}
+		m := severityLineRe.FindStringSubmatch(line)
+		if len(m) < 2 {
+			continue
+		}
+		out = append(out, FindingEntry{
+			Role:     roleID,
+			Model:    model,
+			Severity: strings.ToLower(m[1]),
+			Summary:  truncate(line, 240),
+		})
+	}
+	return out
+}
+
+func sanitizeSlug(name string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(name) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	s := strings.Trim(b.String(), "-")
+	if s == "" {
+		return "repo"
+	}
+	return s
 }
