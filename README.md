@@ -435,7 +435,7 @@ configs/            bundled config and the free-model catalog
 ## Honest limits
 
 - **Free tiers are small, and they change.** The proxy makes the most of them. It does not create capacity, and it is not a fit for production traffic with an SLA.
-- **A stream that breaks after its first token cannot fall back.** The client already has part of the answer, so the stream ends with an SSE error event (`stream_interrupted`), never with a clean end that would look like a complete answer. That includes a provider that closes its connection cleanly before sending `[DONE]` or a `finish_reason`. Gemini is still buffered (its thought blocks are stripped from the full answer) and re-emitted as SSE.
+- **A stream that breaks after its first token cannot fall back.** The client already has part of the answer, so the stream ends with an SSE error event (`stream_interrupted`), never with a clean end that would look like a complete answer. That includes a provider that closes its connection cleanly before sending `[DONE]` or a `finish_reason`. Gemini is buffered by default (its thought blocks are stripped from the full answer) and re-emitted as SSE. With `fallback.gemini_stream: true` it streams, and the inline `<thought>` blocks are removed as they arrive. `fallback.stream_commit_chunks` (default 1) raises how many content chunks a stream needs before it is committed, so a stream that breaks early can still fall back, at the cost of holding those chunks back.
 - **The catalog can lag a provider's change by up to a week.** Models that vanish are cooled down on the first 404 and skipped.
 - **A provider that stalls before its first token costs `fallback.first_token_timeout`** (10 s in the example config) before the fallback starts, or its full `timeout` (15–30 s) when that is off and for non-streaming requests, which have no first token to watch. After that the model is cooled down and skipped. A free model that is merely queued longer than `first_token_timeout` is dropped the same way; raise it if that costs you answers. See [First-token timeout](docs/first-token-timeout.md).
 - **Local quota tracking is best-effort.** The proxy honours the providers' rate-limit headers, but under heavy concurrency a provider may still send the occasional 429, which simply triggers the fallback.
@@ -449,7 +449,9 @@ go vet ./...
 make build
 ```
 
-**Next:** Gemini tool-call signatures across turns ([#30](https://github.com/kaiser-data/free-llm-proxy-router/pull/30)) · OpenRouter `models[]` capped at 3 ([#33](https://github.com/kaiser-data/free-llm-proxy-router/pull/33)) · ranking only the top candidates instead of the whole catalog.
+**Done:** the OpenRouter `models[]` array is capped at 3 ([#33](https://github.com/kaiser-data/free-llm-proxy-router/pull/33)); `fallback.max_candidates` ranks only the top N models per request (0 = the whole catalog, the default).
+
+**Next:** Gemini tool-call signatures across turns ([#30](https://github.com/kaiser-data/free-llm-proxy-router/pull/30)).
 
 ## Contributors
 
