@@ -62,10 +62,14 @@ const streamReadBuffer = 32 << 10
 // Events follow the SSE spec: "data:" lines are joined until a blank line.
 // Memory stays bounded by maxStreamPrefix whatever the provider sends: past
 // it the stream is committed and piped as is.
-func peekStream(status int, header http.Header, body io.Reader, progress func()) (*Response, error) {
+func peekStream(status int, header http.Header, body io.Reader, progress func(), commitAfter int) (*Response, error) {
+	if commitAfter < 1 {
+		commitAfter = 1
+	}
 	br := bufio.NewReaderSize(body, streamReadBuffer)
 	var prefix, line, data bytes.Buffer
 	usedModel := ""
+	contentChunks := 0
 	commit := func() *Response {
 		return &Response{
 			StatusCode: status,
@@ -73,6 +77,15 @@ func peekStream(status int, header http.Header, body io.Reader, progress func())
 			UsedModel:  usedModel,
 			stream:     &upstreamStream{prefix: prefix.Bytes(), rest: br},
 		}
+	}
+	// finished ends a stream that completed on its own: with content already
+	// read but not yet committed, the whole answer is handed over; with none,
+	// it is an empty stream and falls back like an empty completion.
+	finished := func() *Response {
+		if contentChunks > 0 {
+			return commit()
+		}
+		return &Response{StatusCode: status, Header: header, Body: prefix.Bytes(), emptyStream: true}
 	}
 	// dispatch handles one complete event; a non-nil result ends the peek.
 	dispatch := func() *Response {
@@ -82,7 +95,7 @@ func peekStream(status int, header http.Header, body io.Reader, progress func())
 			return nil
 		}
 		if bytes.Equal(payload, []byte("[DONE]")) {
-			return &Response{StatusCode: status, Header: header, Body: prefix.Bytes(), emptyStream: true}
+			return finished()
 		}
 		var chunk streamChunk
 		if json.Unmarshal(payload, &chunk) != nil {
@@ -95,7 +108,10 @@ func peekStream(status int, header http.Header, body io.Reader, progress func())
 			usedModel = chunk.Model
 		}
 		if chunk.hasContent() {
-			return commit()
+			contentChunks++
+			if contentChunks >= commitAfter {
+				return commit()
+			}
 		}
 		if progress != nil && chunk.hasReasoning() {
 			progress()
@@ -134,7 +150,7 @@ func peekStream(status int, header http.Header, body io.Reader, progress func())
 			if r := dispatch(); r != nil { // a last event without its blank line
 				return r, nil
 			}
-			return &Response{StatusCode: status, Header: header, Body: prefix.Bytes(), emptyStream: true}, nil
+			return finished(), nil
 		}
 		if prefix.Len() > maxStreamPrefix {
 			return commit(), nil

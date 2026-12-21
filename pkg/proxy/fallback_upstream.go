@@ -103,7 +103,7 @@ func (fc *FallbackChain) callProvider(ctx context.Context, cfg config.ProviderCo
 		}
 	}()
 	if resp.StatusCode == http.StatusOK && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		out, err := peekStream(resp.StatusCode, resp.Header, resp.Body, progress)
+		out, err := peekStream(resp.StatusCode, resp.Header, resp.Body, progress, fc.Cfg.Fallback.StreamCommitChunks)
 		if err != nil || out.stream == nil {
 			return out, withCause(err)
 		}

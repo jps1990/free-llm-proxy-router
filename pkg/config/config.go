@@ -133,7 +133,13 @@ type FallbackConfig struct {
 	MaxModelsPerProvider int `mapstructure:"max_models_per_provider"`
 	// MaxCandidates keeps only the top N ranked models of the catalog for one
 	// request. 0 or negative = rank and walk the whole catalog.
-	MaxCandidates            int `mapstructure:"max_candidates"`
+	MaxCandidates int `mapstructure:"max_candidates"`
+	// StreamCommitChunks is how many content chunks a stream must carry before
+	// it is handed to the client. 1 (the default) commits at the first chunk;
+	// higher values let a stream that breaks early still fall back, at the
+	// cost of holding those chunks back. Streams that end on their own are
+	// always delivered whole.
+	StreamCommitChunks       int `mapstructure:"stream_commit_chunks"`
 	CerebrasRequestSpacingMs int `mapstructure:"cerebras_request_spacing_ms"`
 	// RequestTimeout bounds one client request across every provider it
 	// tries. When it passes, the proxy answers 503 + Retry-After. 0 = no limit.
@@ -302,6 +308,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("fallback.retry_on_429", true)
 	v.SetDefault("fallback.retry_on_5xx", true)
 	v.SetDefault("fallback.max_attempts", 5)
+	v.SetDefault("fallback.stream_commit_chunks", 1)
 	v.SetDefault("fallback.max_models_per_provider", 3)
 	v.SetDefault("fallback.cerebras_request_spacing_ms", 100)
 	v.SetDefault("fallback.request_timeout", "90s")
