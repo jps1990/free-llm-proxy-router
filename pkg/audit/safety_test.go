@@ -32,10 +32,25 @@ func TestPassiveChecksNeverRunRepositoryCode(t *testing.T) {
 	writeFile(t, filepath.Join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n", 0o644)
 	// A fake pnpm records where it ran and what manifest it was given.
 	writeFile(t, filepath.Join(bin, "pnpm"), "#!/bin/sh\n{ pwd; cat package.json; } > "+seen+"\n", 0o755)
+	// Fake scanners report one tracked-looking file and one that is not allowed.
+	writeFile(t, filepath.Join(root, ".semgrep.yml"), "rules: []\n", 0o644)
+	writeFile(t, filepath.Join(bin, "semgrep"), `#!/bin/sh
+echo '{"results":[{"check_id":"r","path":"ok.ts","start":{"line":1},"extra":{"lines":"LEAK"}},{"check_id":"r","path":"local.env","start":{"line":2},"extra":{"lines":"LEAK"}}]}'
+`, 0o755)
+	writeFile(t, filepath.Join(bin, "gitleaks"), `#!/bin/sh
+echo '[{"RuleID":"g","File":"local.env","StartLine":3}]'
+exit 1
+`, 0o755)
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
-	if _, err := RunPassiveChecks(context.Background(), PassiveCheckOptions{Root: root, Enabled: true}); err != nil {
+	res, err := RunPassiveChecks(context.Background(), PassiveCheckOptions{Root: root, Enabled: true,
+		Allow: func(rel string) bool { return rel == "ok.ts" }})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if md := res.FormatMarkdown(); !strings.Contains(md, "ok.ts:1") || strings.Contains(md, "local.env") || strings.Contains(md, "LEAK") {
+		t.Fatalf("scanner findings not filtered: %s", md)
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("a binary from the audited repository was executed")
@@ -51,14 +66,14 @@ func TestPassiveChecksNeverRunRepositoryCode(t *testing.T) {
 
 func TestCollectSkipsSecretNamesOutsideGit(t *testing.T) {
 	root := t.TempDir()
-	for _, name := range []string{"app.ts", "secrets.ts", "secrets.json", "my-service-account.json", "db_dump.sql"} {
+	for _, name := range []string{"app.ts", "secrets.ts", "secrets.json", "my-service-account.json", "db_dump.sql", "private/conf.yaml", "api-token.json", "keyboard.json"} {
 		writeFile(t, filepath.Join(root, name), "x", 0o644)
 	}
 	paths, _, err := collectPaths(root, 10, collectOptions{maxFileBytes: defaultMaxFileBytes, skipSecretNames: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(paths, " "); got != "secrets.ts app.ts" {
+	if got := strings.Join(paths, " "); got != "secrets.ts app.ts keyboard.json" {
 		t.Fatalf("collected %q", got)
 	}
 }

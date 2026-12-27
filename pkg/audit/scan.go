@@ -293,6 +293,7 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 			Root:     root,
 			LocalURL: opt.LocalURL,
 			Enabled:  opt.PassiveChecks,
+			Allow:    collect.allows,
 		})
 		if perr != nil {
 			status.State = "error"

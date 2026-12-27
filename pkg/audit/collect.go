@@ -88,9 +88,19 @@ type collectOptions struct {
 	skipSecretNames bool
 }
 
-var secretName = regexp.MustCompile(`secret|credential|service[-_]?account|adminsdk|dump|backup`)
+var secretName = regexp.MustCompile(`secret|credential|service[-_]?account|adminsdk|dump|backup|token|passw|private|(^|[-_./])keys?([-_./]|$)`)
 
 var dataExt = map[string]bool{".json": true, ".yaml": true, ".yml": true, ".toml": true, ".sql": true}
+
+// allows applies the rules that decide which files may reach a model, whatever
+// their type or size.
+func (opt collectOptions) allows(rel string) bool {
+	if excluded(rel, opt.exclude) || (opt.only != nil && !opt.only[rel]) {
+		return false
+	}
+	lower := strings.ToLower(rel)
+	return !(opt.skipSecretNames && dataExt[filepath.Ext(lower)] && secretName.MatchString(lower))
+}
 
 // inGitRepo reports whether root or one of its parents has a .git entry.
 func inGitRepo(root string) bool {
@@ -162,7 +172,7 @@ func collectPaths(root string, maxFiles int, opt collectOptions) ([]string, []st
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
-		if excluded(rel, opt.exclude) || (opt.only != nil && !opt.only[rel]) {
+		if !opt.allows(rel) {
 			return nil
 		}
 		lowerRel := strings.ToLower(rel)
@@ -176,9 +186,6 @@ func collectPaths(root string, maxFiles int, opt collectOptions) ([]string, []st
 		}
 		ext := strings.ToLower(filepath.Ext(rel))
 		if (!includeExt[ext] && !includeExactFile[base]) || (opt.skipMarkdown && ext == ".md") {
-			return nil
-		}
-		if opt.skipSecretNames && dataExt[ext] && secretName.MatchString(base) {
 			return nil
 		}
 		// Never follow symlinks: a link named like a source file could point

@@ -23,6 +23,9 @@ type PassiveCheckOptions struct {
 	Root     string
 	LocalURL string
 	Enabled  bool
+	// Allow says whether findings about a root-relative file may be reported;
+	// nil allows every file.
+	Allow func(rel string) bool
 }
 
 // HTTPCheckResult holds passive security header / CORS / cookie observations
@@ -125,10 +128,10 @@ func RunPassiveChecks(ctx context.Context, opt PassiveCheckOptions) (PassiveChec
 	if dep := runDepAudit(ctx, opt.Root); dep != "" {
 		res.DepAudit = dep
 	}
-	if sg := runLocalSemgrep(ctx, opt.Root); sg != "" {
+	if sg := runLocalSemgrep(ctx, opt.Root, opt.Allow); sg != "" {
 		res.Semgrep = sg
 	}
-	if gl := runLocalGitleaks(ctx, opt.Root); gl != "" {
+	if gl := runLocalGitleaks(ctx, opt.Root, opt.Allow); gl != "" {
 		res.Gitleaks = gl
 	}
 	return res, nil
@@ -255,7 +258,7 @@ func CheckLocalHTTP(ctx context.Context, rawURL string) (HTTPCheckResult, error)
 // toolEnv is what external tools get: they read the audited repository, so none
 // of our API keys. Never run a program the repository supplies.
 func toolEnv() []string {
-	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "COREPACK_ENABLE_PROJECT_SPEC=0"}
 }
 
 func runBoundedCmd(ctx context.Context, dir string, timeout time.Duration, name string, args ...string) ([]byte, error) {
@@ -312,7 +315,17 @@ func auditLockfile(ctx context.Context, root, tool, lockfile string) string {
 	if err != nil {
 		return ""
 	}
-	dir, err := os.MkdirTemp("", "audit-deps-*")
+	// Package managers read the parent directories too, so the copy goes under a
+	// directory only this user can write to, not the shared temporary one.
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	parent := filepath.Join(cache, "free-llm-proxy")
+	if os.MkdirAll(parent, 0o700) != nil {
+		return ""
+	}
+	dir, err := os.MkdirTemp(parent, "audit-deps-*")
 	if err != nil {
 		return ""
 	}
@@ -321,7 +334,11 @@ func auditLockfile(ctx context.Context, root, tool, lockfile string) string {
 		os.WriteFile(filepath.Join(dir, lockfile), lock, 0o600) != nil {
 		return ""
 	}
-	out, _ := runBoundedCmd(ctx, dir, 45*time.Second, tool, "audit", "--json")
+	args := []string{"audit", "--json"}
+	if tool == "pnpm" {
+		args = append(args, "--ignore-workspace")
+	}
+	out, _ := runBoundedCmd(ctx, dir, 45*time.Second, tool, args...)
 	return SummarizeNPMAuditJSON(out)
 }
 
@@ -397,7 +414,24 @@ func SummarizeNPMAuditJSON(raw []byte) string {
 	return b.String()
 }
 
-func runLocalSemgrep(ctx context.Context, root string) string {
+// reportable turns a path printed by a tool into a root-relative one, and says
+// whether it may be reported.
+func reportable(root, path string, allow func(string) bool) (string, bool) {
+	if filepath.IsAbs(path) {
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return "", false
+		}
+		path = rel
+	}
+	path = filepath.ToSlash(filepath.Clean(path))
+	if !filepath.IsLocal(path) {
+		return "", false
+	}
+	return path, allow == nil || allow(path)
+}
+
+func runLocalSemgrep(ctx context.Context, root string, allow func(string) bool) string {
 	bin, err := exec.LookPath("semgrep")
 	if err != nil {
 		return ""
@@ -414,18 +448,41 @@ func runLocalSemgrep(ctx context.Context, root string) string {
 	if localCfg == "" {
 		return ""
 	}
-	out, err := runBoundedCmd(ctx, root, 60*time.Second, bin, "scan", "--config", localCfg, "--quiet", "--metrics=off", root)
-	s := strings.TrimSpace(string(out))
-	if err != nil && s == "" {
+	// Only the rule, file and line are kept: Semgrep's text output quotes source
+	// lines, including from files that must not reach a model.
+	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, bin, "scan", "--config", localCfg, "--json", "--quiet", "--metrics=off", root)
+	cmd.Dir = root
+	cmd.Env = toolEnv()
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	_ = cmd.Run()
+	var doc struct {
+		Results []struct {
+			CheckID string `json:"check_id"`
+			Path    string `json:"path"`
+			Start   struct {
+				Line int `json:"line"`
+			} `json:"start"`
+		} `json:"results"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &doc) != nil {
 		return ""
 	}
-	if s == "" {
+	var lines []string
+	for _, r := range doc.Results {
+		if rel, ok := reportable(root, r.Path, allow); ok {
+			lines = append(lines, fmt.Sprintf("%s:%d [%s]", rel, r.Start.Line, r.CheckID))
+		}
+	}
+	if len(lines) == 0 {
 		return "OK (0 alerte Semgrep locale)"
 	}
-	return capLines(s, 30)
+	return capLines(strings.Join(lines, "\n"), 30)
 }
 
-func runLocalGitleaks(ctx context.Context, root string) string {
+func runLocalGitleaks(ctx context.Context, root string, allow func(string) bool) string {
 	bin, err := exec.LookPath("gitleaks")
 	if err != nil {
 		return ""
@@ -451,14 +508,15 @@ func runLocalGitleaks(ctx context.Context, root string) string {
 		return ""
 	}
 	var lines []string
-	for i, l := range leaks {
-		if i >= 20 {
-			lines = append(lines, fmt.Sprintf("… (+%d autres détections)", len(leaks)-20))
-			break
+	for _, l := range leaks {
+		if rel, ok := reportable(root, l.File, allow); ok {
+			lines = append(lines, fmt.Sprintf("%s:%d [%s] (valeur masquée)", rel, l.StartLine, l.RuleID))
 		}
-		lines = append(lines, fmt.Sprintf("%s:%d [%s] (valeur masquée)", l.File, l.StartLine, l.RuleID))
 	}
-	return strings.Join(lines, "\n")
+	if len(lines) == 0 {
+		return "OK (aucun secret détecté dans les fichiers analysés)"
+	}
+	return capLines(strings.Join(lines, "\n"), 20)
 }
 
 func capLines(s string, maxLines int) string {
