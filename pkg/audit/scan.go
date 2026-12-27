@@ -111,8 +111,8 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 	}
 	if opt.Full {
 		opt.MaxFiles = fullMaxFiles
-		// Passive checks run tools the repository supplies (tsc, expo-doctor) and
-		// report on files a full scan must not send (untracked, excluded).
+		// Passive checks report on files a full scan must not send (untracked,
+		// excluded).
 		opt.PassiveChecks = false
 	}
 
@@ -254,7 +254,13 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 	if opt.Full {
 		collect.maxFileBytes, maxSnippetBytes = fullMaxFileBytes, fullMaxFileBytes
 		collect.skipMarkdown = true
+	}
+	// In a git repository only tracked files are sent, so local untracked files
+	// (service accounts, dumps) never reach a model.
+	if opt.Full || inGitRepo(root) {
 		collect.only, err = gitTracked(root)
+	} else {
+		collect.skipSecretNames = true
 	}
 	if err == nil {
 		paths, tooLarge, err = collectPaths(root, opt.MaxFiles, collect)
@@ -266,7 +272,7 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 		return res, err
 	}
 	if len(paths) == 0 {
-		err = fmt.Errorf("no source files collected under %s", root)
+		err = fmt.Errorf("no source files collected under %s (in a git repository only tracked files are read: git add them first)", root)
 		status.State = "error"
 		status.Error = err.Error()
 		saveStatus()

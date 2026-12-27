@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -82,6 +83,25 @@ type collectOptions struct {
 	only         map[string]bool // when non-nil, only these root-relative files
 	maxFileBytes int64
 	skipMarkdown bool
+	// skipSecretNames leaves out data files named like credentials or dumps,
+	// for directories where git cannot tell which files are meant to be shared.
+	skipSecretNames bool
+}
+
+var secretName = regexp.MustCompile(`secret|credential|service[-_]?account|adminsdk|dump|backup`)
+
+var dataExt = map[string]bool{".json": true, ".yaml": true, ".yml": true, ".toml": true, ".sql": true}
+
+// inGitRepo reports whether root or one of its parents has a .git entry.
+func inGitRepo(root string) bool {
+	for dir := root; ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return true
+		}
+		if filepath.Dir(dir) == dir {
+			return false
+		}
+	}
 }
 
 // gitTracked lists the files git tracks under root, so that local untracked
@@ -156,6 +176,9 @@ func collectPaths(root string, maxFiles int, opt collectOptions) ([]string, []st
 		}
 		ext := strings.ToLower(filepath.Ext(rel))
 		if (!includeExt[ext] && !includeExactFile[base]) || (opt.skipMarkdown && ext == ".md") {
+			return nil
+		}
+		if opt.skipSecretNames && dataExt[ext] && secretName.MatchString(base) {
 			return nil
 		}
 		// Never follow symlinks: a link named like a source file could point

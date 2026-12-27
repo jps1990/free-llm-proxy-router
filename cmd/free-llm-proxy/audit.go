@@ -337,7 +337,7 @@ func auditScanCommand() *cobra.Command {
 	scan.Flags().StringVar(&outDir, "out", "audit-reports", "output directory for run folders and markdown reports")
 	scan.Flags().StringVar(&resumeDir, "resume", "", "resume an interrupted run directory without repeating completed roles")
 	scan.Flags().StringVar(&localURL, "local-url", "", "optional loopback dev server URL (localhost/127.0.0.1) for passive HTTP header checks")
-	scan.Flags().BoolVar(&noPassiveChecks, "no-passive-checks", false, "skip passive local checks (npm audit, tsc, expo-doctor, HTTP headers)")
+	scan.Flags().BoolVar(&noPassiveChecks, "no-passive-checks", false, "skip passive local checks (dependency audit, semgrep, gitleaks, HTTP headers)")
 	scan.Flags().BoolVar(&skipHeavy, "skip-heavy", false, "skip heavy models (e.g. audit-deep / notmythos 27B) on low-RAM machines")
 	scan.Flags().IntVar(&maxFiles, "max-files", 35, "max prioritized files for deep code review stages")
 	scan.Flags().StringSliceVar(&exclude, "exclude", nil, "root-relative files or directories to leave out")

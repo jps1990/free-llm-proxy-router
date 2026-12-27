@@ -35,13 +35,11 @@ type HTTPCheckResult struct {
 
 // PassiveCheckResult aggregates all deterministic local pre-checks.
 type PassiveCheckResult struct {
-	DepAudit   string           `json:"dep_audit,omitempty"`
-	TypeCheck  string           `json:"type_check,omitempty"`
-	ExpoDoctor string           `json:"expo_doctor,omitempty"`
-	Semgrep    string           `json:"semgrep,omitempty"`
-	Gitleaks   string           `json:"gitleaks,omitempty"`
-	LocalHTTP  *HTTPCheckResult `json:"local_http,omitempty"`
-	Notes      []string         `json:"notes,omitempty"`
+	DepAudit  string           `json:"dep_audit,omitempty"`
+	Semgrep   string           `json:"semgrep,omitempty"`
+	Gitleaks  string           `json:"gitleaks,omitempty"`
+	LocalHTTP *HTTPCheckResult `json:"local_http,omitempty"`
+	Notes     []string         `json:"notes,omitempty"`
 }
 
 // FormatMarkdown renders a bounded Markdown report (<= 4000 chars) suitable for
@@ -55,16 +53,6 @@ func (r PassiveCheckResult) FormatMarkdown() string {
 		wrote = true
 		b.WriteString("## Dépendances (npm/pnpm audit)\n\n")
 		b.WriteString(r.DepAudit + "\n\n")
-	}
-	if r.TypeCheck != "" {
-		wrote = true
-		b.WriteString("## TypeScript (`tsc --noEmit`)\n\n```\n")
-		b.WriteString(r.TypeCheck + "\n```\n\n")
-	}
-	if r.ExpoDoctor != "" {
-		wrote = true
-		b.WriteString("## Expo Doctor\n\n```\n")
-		b.WriteString(r.ExpoDoctor + "\n```\n\n")
 	}
 	if r.Semgrep != "" {
 		wrote = true
@@ -136,12 +124,6 @@ func RunPassiveChecks(ctx context.Context, opt PassiveCheckOptions) (PassiveChec
 
 	if dep := runDepAudit(ctx, opt.Root); dep != "" {
 		res.DepAudit = dep
-	}
-	if tc := runLocalTSC(ctx, opt.Root); tc != "" {
-		res.TypeCheck = tc
-	}
-	if ed := runLocalExpoDoctor(ctx, opt.Root); ed != "" {
-		res.ExpoDoctor = ed
 	}
 	if sg := runLocalSemgrep(ctx, opt.Root); sg != "" {
 		res.Semgrep = sg
@@ -270,8 +252,8 @@ func CheckLocalHTTP(ctx context.Context, rawURL string) (HTTPCheckResult, error)
 	return res, nil
 }
 
-// toolEnv is what external tools get: they run inside the audited repository,
-// so none of our API keys.
+// toolEnv is what external tools get: they read the audited repository, so none
+// of our API keys. Never run a program the repository supplies.
 func toolEnv() []string {
 	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
 }
@@ -290,26 +272,69 @@ func runBoundedCmd(ctx context.Context, dir string, timeout time.Duration, name 
 }
 
 func runDepAudit(ctx context.Context, root string) string {
-	if _, err := os.Stat(filepath.Join(root, "package.json")); err != nil {
-		return ""
-	}
-	if _, err := os.Stat(filepath.Join(root, "pnpm-lock.yaml")); err == nil {
-		if _, err := exec.LookPath("pnpm"); err == nil {
-			out, _ := runBoundedCmd(ctx, root, 45*time.Second, "pnpm", "audit", "--json")
-			if s := SummarizeNPMAuditJSON(out); s != "" {
-				return s
-			}
+	for _, m := range []struct{ tool, lockfile string }{
+		{"pnpm", "pnpm-lock.yaml"},
+		{"npm", "package-lock.json"},
+	} {
+		if _, err := exec.LookPath(m.tool); err != nil {
+			continue
 		}
-	}
-	if _, err := os.Stat(filepath.Join(root, "package-lock.json")); err == nil {
-		if _, err := exec.LookPath("npm"); err == nil {
-			out, _ := runBoundedCmd(ctx, root, 45*time.Second, "npm", "audit", "--json")
-			if s := SummarizeNPMAuditJSON(out); s != "" {
-				return s
-			}
+		if s := auditLockfile(ctx, root, m.tool, m.lockfile); s != "" {
+			return s
 		}
 	}
 	return ""
+}
+
+// auditLockfile runs the package manager on a copy of the lockfile in an empty
+// directory: inside the repository, its configuration (packageManager, .npmrc,
+// pnpmfile) can make the package manager run code.
+func auditLockfile(ctx context.Context, root, tool, lockfile string) string {
+	lock, err := readRegular(filepath.Join(root, lockfile))
+	if err != nil {
+		return ""
+	}
+	raw, err := readRegular(filepath.Join(root, "package.json"))
+	if err != nil {
+		return ""
+	}
+	var pkg map[string]json.RawMessage
+	if json.Unmarshal(raw, &pkg) != nil {
+		return ""
+	}
+	clean := map[string]json.RawMessage{}
+	for _, k := range []string{"name", "version", "dependencies", "devDependencies", "optionalDependencies", "peerDependencies"} {
+		if v, ok := pkg[k]; ok {
+			clean[k] = v
+		}
+	}
+	manifest, err := json.Marshal(clean)
+	if err != nil {
+		return ""
+	}
+	dir, err := os.MkdirTemp("", "audit-deps-*")
+	if err != nil {
+		return ""
+	}
+	defer os.RemoveAll(dir)
+	if os.WriteFile(filepath.Join(dir, "package.json"), manifest, 0o600) != nil ||
+		os.WriteFile(filepath.Join(dir, lockfile), lock, 0o600) != nil {
+		return ""
+	}
+	out, _ := runBoundedCmd(ctx, dir, 45*time.Second, tool, "audit", "--json")
+	return SummarizeNPMAuditJSON(out)
+}
+
+// readRegular refuses symlinks, which could point outside the repository.
+func readRegular(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return os.ReadFile(path)
 }
 
 // SummarizeNPMAuditJSON extracts severity totals and top high/critical package
@@ -370,30 +395,6 @@ func SummarizeNPMAuditJSON(raw []byte) string {
 		b.WriteString("\nPaquets critiques/hauts: " + strings.Join(top, ", "))
 	}
 	return b.String()
-}
-
-func runLocalTSC(ctx context.Context, root string) string {
-	if _, err := os.Stat(filepath.Join(root, "tsconfig.json")); err != nil {
-		return ""
-	}
-	tsc := filepath.Join(root, "node_modules", ".bin", "tsc")
-	if _, err := os.Stat(tsc); err != nil {
-		return ""
-	}
-	out, err := runBoundedCmd(ctx, root, 60*time.Second, tsc, "--noEmit")
-	if err == nil {
-		return "OK (0 erreur TypeScript)"
-	}
-	return capLines(string(out), 30)
-}
-
-func runLocalExpoDoctor(ctx context.Context, root string) string {
-	bin := filepath.Join(root, "node_modules", ".bin", "expo-doctor")
-	if _, err := os.Stat(bin); err != nil {
-		return ""
-	}
-	out, _ := runBoundedCmd(ctx, root, 60*time.Second, bin)
-	return capLines(string(out), 30)
 }
 
 func runLocalSemgrep(ctx context.Context, root string) string {

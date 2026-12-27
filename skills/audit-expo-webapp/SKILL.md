@@ -57,7 +57,7 @@ Si le routeur Ollama local (`:8090`) n'est pas lancé :
 
 ### 3. Exploiter les logs & reprendre en cas d'interruption
 Chaque exécution crée `audit-reports/<projet>-YYYY-MM-DD-HHMMSS/` contenant :
-- `00-passive-checks.md` (`npm/pnpm audit`, `tsc`, `expo-doctor`, headers loopback, `semgrep`/`gitleaks` si installés)
+- `00-passive-checks.md` (`npm/pnpm audit`, headers loopback, `semgrep`/`gitleaks` si installés)
 - `01-triage.md` à `06-report.md` (un fichier par rôle/modèle)
 - `findings.json` (journal structuré des constats) et `status.json`
 - `report.md` (rapport final combiné)
