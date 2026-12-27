@@ -13,6 +13,7 @@ import (
 
 	"github.com/kaiser-data/free-llm-proxy-router/pkg/catalog"
 	"github.com/kaiser-data/free-llm-proxy-router/pkg/config"
+	"github.com/kaiser-data/free-llm-proxy-router/pkg/models"
 	"github.com/kaiser-data/free-llm-proxy-router/pkg/scan"
 )
 
@@ -35,7 +36,7 @@ func loadConfig() (*config.Config, error) {
 	return cfg, nil
 }
 
-// loadCatalogForRead loads the catalog for read operations (probe, refresh, export),
+// loadCatalogForRead loads the catalog for read operations (probe, export),
 // applying the legacy fallback only when the configured path is the default one.
 func loadCatalogForRead(cfg *config.Config) (*catalog.Catalog, error) {
 	readPath := config.CatalogReadPath(cfg.Catalog.Path, cfgFile)
@@ -53,7 +54,6 @@ func main() {
 	root.AddCommand(
 		updateCmd(),
 		probeCmd(),
-		refreshLLMCmd(),
 		exportMDCmd(),
 	)
 
@@ -65,7 +65,7 @@ func main() {
 
 // updateCmd scans all enabled providers and writes catalog.json.
 func updateCmd() *cobra.Command {
-	var keepUnscanned, allProviders, noEnrich bool
+	var allProviders, noEnrich bool
 	cmd := &cobra.Command{
 		Use:   "update",
 		Short: "Scan all enabled providers and update catalog.json",
@@ -75,8 +75,10 @@ func updateCmd() *cobra.Command {
 				return err
 			}
 
-			// Load existing catalog to preserve blocklist across scans.
-			existing, _ := catalog.Load(cfg.Catalog.Path)
+			// The catalog in use until now: the bundled one before the first
+			// update. Its blocklist and the entries of providers that return
+			// nothing are carried over.
+			existing, _ := loadCatalogForRead(cfg)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
@@ -107,17 +109,21 @@ func updateCmd() *cobra.Command {
 			}
 			cat.FilterBlocklisted()
 
-			if keepUnscanned {
-				if kept := cat.KeepUnscanned(existing); len(kept) > 0 {
-					log.Printf("scan: no results from %v — kept their previous entries", kept)
-				}
+			if kept := cat.KeepUnscanned(existing); len(kept) > 0 {
+				log.Printf("scan: no results from %v — kept their previous entries", kept)
 			}
 
-			// Correlate cross-provider families
+			// Correlate cross-provider families. Without the family table
+			// every model falls back to a loose name key.
+			if err := models.LoadFamilies(config.FindDataFile("families.yaml", cfgFile)); err != nil {
+				log.Printf("families.yaml not found or invalid: %v (grouping by model name)", err)
+			}
 			correlated := scan.Correlate(cat.Entries)
 			log.Printf("scan: found %d model families across %d entries", len(correlated), len(cat.Entries))
 
-			enrichCatalog(ctx, cat.Entries, noEnrich)
+			if !enrichCatalog(ctx, cat.Entries, noEnrich) {
+				scan.KeepDetails(cat.Entries, existing)
+			}
 
 			if err := catalog.Save(cat, cfg.Catalog.Path); err != nil {
 				return fmt.Errorf("saving catalog: %w", err)
@@ -130,8 +136,9 @@ func updateCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&keepUnscanned, "keep-unscanned", false,
-		"keep previous entries for providers that returned nothing (missing key, outage)")
+	// Always on since v0.1.24; accepted so that existing scripts keep working.
+	cmd.Flags().Bool("keep-unscanned", true, "no effect: previous entries are always kept")
+	_ = cmd.Flags().MarkHidden("keep-unscanned")
 	cmd.Flags().BoolVar(&allProviders, "all-providers", false,
 		"also scan providers disabled in the config (some catalogs need no API key)")
 	cmd.Flags().BoolVar(&noEnrich, "no-enrich", false,
@@ -149,19 +156,22 @@ var enrichFn = scan.EnrichFromModelsDev
 // as unknown-window last resorts. Matching is conservative — the model-name
 // segment (the part of the ID after the namespace) must exist in models.dev;
 // unmatched entries stay 0. Tool-calling and image-input support are filled
-// into entry metadata the same way (see scan.FillCapabilities). A models.dev outage never fails the scan, and
-// skip (--no-enrich) leaves the entries as the providers reported them.
-func enrichCatalog(ctx context.Context, entries []catalog.CatalogEntry, skip bool) {
+// into entry metadata the same way (see scan.FillCapabilities). It reports
+// whether models.dev answered: an outage never fails the scan, and skip
+// (--no-enrich) does not ask.
+func enrichCatalog(ctx context.Context, entries []catalog.CatalogEntry, skip bool) bool {
 	if skip {
-		log.Printf("enrich: skipped (--no-enrich)")
-		return
+		log.Printf("enrich: skipped (--no-enrich) — keeping known details")
+		return false
 	}
-	if res, err := enrichFn(ctx, nil, entries); err != nil {
-		log.Printf("enrich: models.dev unavailable (non-fatal): %v", err)
-	} else {
-		log.Printf("enrich: filled from models.dev: %d context windows, %d tool-calling, %d image-input",
-			res.ContextWindows, res.ToolCall, res.Vision)
+	res, err := enrichFn(ctx, nil, entries)
+	if err != nil {
+		log.Printf("enrich: models.dev unavailable (non-fatal), keeping known details: %v", err)
+		return false
 	}
+	log.Printf("enrich: filled from models.dev: %d context windows, %d tool-calling, %d image-input",
+		res.ContextWindows, res.ToolCall, res.Vision)
+	return true
 }
 
 // checkScanTargets refuses a scan that cannot find anything, instead of
@@ -242,54 +252,6 @@ func probeCmd() *cobra.Command {
 				return fmt.Errorf("saving catalog: %w", err)
 			}
 			log.Printf("probe: updated %d entries", updated)
-			return nil
-		},
-	}
-}
-
-// refreshLLMCmd uses an LLM to diff the catalog against live provider info.
-func refreshLLMCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "refresh-llm",
-		Short: "Use LLM to check for free tier changes and update catalog diff",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := loadConfig()
-			if err != nil {
-				return err
-			}
-			cat, err := loadCatalogForRead(cfg)
-			if err != nil {
-				return fmt.Errorf("loading catalog: %w", err)
-			}
-
-			promptFile := cfg.Refresh.PromptFile
-			if promptFile == "" {
-				promptFile = config.FindDataFile("refresh-prompt.txt", cfgFile)
-			}
-
-			refresher := &scan.LLMRefresher{
-				Client:     &http.Client{Timeout: 60 * time.Second},
-				PromptFile: promptFile,
-				Cfg:        &cfg.Refresh,
-			}
-
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-			defer cancel()
-
-			diff, err := refresher.Refresh(ctx, cat, cfg.Providers)
-			if err != nil {
-				return fmt.Errorf("LLM refresh: %w", err)
-			}
-
-			log.Printf("refresh: changed=%d, added=%d, removed_confidence=%d",
-				len(diff.Changed), len(diff.Added), len(diff.RemovedConfidence))
-
-			scan.MergeDiff(cat, diff)
-
-			if err := catalog.Save(cat, cfg.Catalog.Path); err != nil {
-				return fmt.Errorf("saving catalog: %w", err)
-			}
-			log.Printf("refresh: catalog updated at %s", cfg.Catalog.Path)
 			return nil
 		},
 	}

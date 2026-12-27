@@ -8,14 +8,11 @@ import (
 )
 
 // StrategyParallel spreads a request across providers: it ranks the fastest
-// model of each provider (see speedScore), fastest providers first, and keeps
-// the top FanOut (default 3). The fallback chain tries them in turn, so a
-// provider that fails is followed by a different provider, not by another of
-// its own models. Calls are sequential: firing them concurrently would spend
-// several free quotas on every request.
-type StrategyParallel struct {
-	FanOut int
-}
+// model of each provider (see speedScore), fastest providers first. The
+// fallback chain tries them in turn, so a provider that fails is followed by a
+// different provider, not by another of its own models. Calls are sequential:
+// firing them concurrently would spend several free quotas on every request.
+type StrategyParallel struct{}
 
 func (s *StrategyParallel) Name() string { return "parallel" }
 
@@ -38,15 +35,6 @@ func (s *StrategyParallel) Rank(req Request, entries []catalog.CatalogEntry, enr
 		best[e.ProviderID] = len(ranked)
 		ranked = append(ranked, RankedEntry{Entry: e, ProviderID: e.ProviderID, ModelID: e.ModelID, Score: score})
 	}
-	sort.SliceStable(ranked, func(i, j int) bool {
-		return ranked[i].Score < ranked[j].Score
-	})
-	fanOut := s.FanOut
-	if fanOut <= 0 {
-		fanOut = 3
-	}
-	if len(ranked) > fanOut {
-		ranked = ranked[:fanOut]
-	}
+	sort.Stable(byScore(ranked)) // stable: ties keep catalog order
 	return ranked
 }

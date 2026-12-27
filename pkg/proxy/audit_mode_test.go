@@ -43,7 +43,7 @@ func newAuditTestServer(upstreamURL string, strictAgents, singleModel bool) *Ser
 		{ProviderID: "ollama-local", ModelID: "m2", IsFree: true},
 	}}
 	rl, rel := ratelimit.NewGlobalTracker(), reliability.New()
-	reg := strategy.NewRegistry(rel, rl, "", "", 3, 5, strategy.LongContextOptions{})
+	reg := strategy.NewRegistry(rel, rl, "", "", 5, strategy.LongContextOptions{})
 	s, err := NewServer(cfg, cat, reg, rl, nil, rel)
 	if err != nil {
 		panic(err)

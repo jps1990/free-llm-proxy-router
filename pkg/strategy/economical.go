@@ -1,8 +1,6 @@
 package strategy
 
 import (
-	"sort"
-
 	"github.com/kaiser-data/free-llm-proxy-router/pkg/catalog"
 	"github.com/kaiser-data/free-llm-proxy-router/pkg/models"
 )
@@ -16,7 +14,8 @@ func (s *StrategyEconomical) Name() string { return "economical" }
 
 func (s *StrategyEconomical) Rank(req Request, entries []catalog.CatalogEntry, enriched *models.EnrichedCatalog) []RankedEntry {
 	ranked := make([]RankedEntry, 0, len(entries))
-	for i, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		if !e.IsFree {
 			continue
 		}
@@ -28,17 +27,16 @@ func (s *StrategyEconomical) Rank(req Request, entries []catalog.CatalogEntry, e
 			Score:      score,
 		})
 	}
-	sort.Slice(ranked, func(i, j int) bool {
-		return ranked[i].Score < ranked[j].Score
-	})
+	sortByScore(ranked)
 	return ranked
 }
 
-func economicalScore(e catalog.CatalogEntry) float64 {
+func economicalScore(e *catalog.CatalogEntry) float64 {
 	base := 0.0
-	// Credit-based = more expensive in the long run
+	// Credit-based = more expensive in the long run. The penalty is larger
+	// than any model size, so every free-tier model comes first.
 	if e.TierType == "credit" {
-		base += 100.0
+		base += 1e6
 	}
 	// Within each tier, prefer smaller models (use less quota/tokens)
 	params := e.ParamScale()

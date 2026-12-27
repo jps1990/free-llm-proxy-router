@@ -36,24 +36,43 @@ const unreliableProviderCooldown = 30 * time.Second
 // cools the key slot and tries the provider's next key.
 func classifyFailure(resp *Response) failureVerdict {
 	if resp == nil {
-		// Transport-level failure (timeout, conn refused): not evidence the
-		// whole provider is down — one hung model must not stop the walk.
-		// Cool the model briefly and continue with its siblings; reliability
-		// still records the failure and may short-cool the provider.
+		// The model was asked but never answered (timeout, connection lost):
+		// not evidence the whole provider is down — one hung model must not
+		// stop the walk. Cool the model and continue with its siblings;
+		// reliability still records the failure and may short-cool the
+		// provider. Applied by silentCalls, once the network is known to work.
 		return failureVerdict{
 			outcome: outModelFail, modelCooldown: transportModelCooldown,
 			countFailure: true, coolIfUnreliable: true,
-			reason: fmt.Sprintf("transport error — model cooldown %s, walking on", transportModelCooldown),
+			reason: fmt.Sprintf("gave no answer — model cooldown %s", transportModelCooldown),
 		}
 	}
 	status := resp.StatusCode
 	switch {
 	case isKeyRejection(resp):
 		// The key itself was rejected (invalid or revoked): every model of
-		// this provider would fail the same way — skip the provider.
+		// this provider would fail the same way — skip the provider. attempt
+		// rests the key and tries the next one. The provider itself is
+		// healthy: no reliability penalty.
 		return failureVerdict{
-			outcome: outProviderFail, countFailure: true, coolIfUnreliable: true,
-			reason: "key rejected — skipping provider",
+			outcome: outProviderFail,
+			reason:  "key rejected — skipping provider",
+		}
+	case isUnpaidAccount(resp):
+		// The account behind the key cannot pay for any model: attempt rests
+		// the key slot and tries the next key, which may belong to a paid
+		// account. The provider itself is healthy: no reliability penalty.
+		return failureVerdict{
+			outcome: outProviderFail,
+			reason:  "account has no paid access (402) — skipping provider",
+		}
+	case status == http.StatusPaymentRequired:
+		// Gateways (OpenRouter and others) answer 402 for a model that is not
+		// free, or not any more, while their free models still work: rest the
+		// model only.
+		return failureVerdict{
+			outcome: outModelFail, modelCooldown: paymentCooldown,
+			reason: fmt.Sprintf("needs payment (402) — model cooldown %s, trying next model", paymentCooldown),
 		}
 	case status == http.StatusForbidden && isConsent403(resp.Body):
 		// Provider: UnoRouter (verified 2026-11-20): a 403 consent_required
@@ -81,6 +100,14 @@ func classifyFailure(resp *Response) failureVerdict {
 		return failureVerdict{
 			outcome: outModelFail, modelCooldown: badRequestCooldown,
 			reason: fmt.Sprintf("unusable (400) — model cooldown %s, trying next model", badRequestCooldown),
+		}
+	case status == http.StatusBadRequest && isTooLong400(resp.Body):
+		// The prompt does not fit this model; the provider's larger models
+		// may take it (execute picks them). No cooldown: shorter prompts
+		// still work.
+		return failureVerdict{
+			outcome: outModelFail,
+			reason:  "prompt too long (400) — trying a larger model",
 		}
 	case isRequestRejection(resp):
 		// The provider rejects this request's shape, size or content (a
@@ -146,6 +173,33 @@ func isKeyRejection(resp *Response) bool {
 		(resp.StatusCode == http.StatusForbidden && !isModeration403(resp.Body) && !isConsent403(resp.Body) && !isUpstreamCredit403(resp.Body))
 }
 
+// unpaidAccount402 are phrases in a 402 body that say the whole account cannot
+// pay, so every model of the provider fails the same way. Any other 402 rests
+// only its model. Keep the list narrow: a missed phrase costs a few wasted
+// calls an hour, a wrong one takes a gateway's free models away for an hour.
+var unpaidAccount402 = []string{
+	// Provider: Mistral (verified 2026-12-22): "You need a subscription to
+	// access this API.", code 2314. Its free plan has no API usage any more.
+	"billing_no_api_budget_configured",
+	// Provider: Hugging Face (wording from user reports, 2025/2026): "You have
+	// exceeded" or "depleted your monthly included credits".
+	"monthly included credits",
+}
+
+// isUnpaidAccount reports whether a 402 is about the account, not one model.
+func isUnpaidAccount(resp *Response) bool {
+	if resp == nil || resp.StatusCode != http.StatusPaymentRequired {
+		return false
+	}
+	b := strings.ToLower(string(resp.Body))
+	for _, p := range unpaidAccount402 {
+		if strings.Contains(b, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // isConsent403 reports whether a 403 asks for the account's consent to an
 // upstream provider (Provider: UnoRouter, verified 2026-11-20:
 // `{"error":{"code":"consent_required","message":"…needs your consent for
@@ -197,6 +251,16 @@ func isModelSpecific400(body []byte) bool {
 		}
 	}
 	return false
+}
+
+// isTooLong400 reports whether a 400 says the prompt does not fit the model's
+// context window: "maximum context length is 8192 tokens", the error code
+// context_length_exceeded, or Gemini's "exceeds the maximum number of tokens".
+// A wrong match costs at most a few calls to the provider's larger models.
+func isTooLong400(body []byte) bool {
+	b := strings.ToLower(string(body))
+	return strings.Contains(b, "context length") || strings.Contains(b, "context_length") ||
+		strings.Contains(b, "exceeds the maximum number of tokens")
 }
 
 // isZeroQuota reports whether a 429 body says the quota for this model is zero

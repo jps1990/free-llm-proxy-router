@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -150,6 +151,24 @@ func TestFallbackChain_EmptyCompletionTriesNextModel(t *testing.T) {
 	if resp.UsedModel != "solid" {
 		t.Errorf("served by %q, want solid (hollow returned no content)", resp.UsedModel)
 	}
+	if resp.Attempts != 2 {
+		t.Errorf("Attempts = %d, want 2 (hollow, then solid)", resp.Attempts)
+	}
+}
+
+// X-Fallback-Attempts appears only when the first call did not answer, so a
+// first-try answer gets no extra header.
+func TestSetRouteHeaders(t *testing.T) {
+	h := http.Header{}
+	setRouteHeaders(h, &Response{UsedModel: "m", Attempts: 1})
+	if h.Get("X-Used-Model") != "m" || h.Get("X-Fallback-Attempts") != "" {
+		t.Errorf("first-try headers = %v, want only X-Used-Model", h)
+	}
+	h = http.Header{}
+	setRouteHeaders(h, &Response{UsedModel: "m", Attempts: 3})
+	if h.Get("X-Fallback-Attempts") != "3" {
+		t.Errorf("X-Fallback-Attempts = %q, want 3", h.Get("X-Fallback-Attempts"))
+	}
 }
 
 func TestIsEmptyCompletion(t *testing.T) {
@@ -276,5 +295,38 @@ func TestFallbackChain_OpenRouterSkipsModelsOnCooldown(t *testing.T) {
 	}
 	if len(sent) != 1 || sent[0] != "b:free" {
 		t.Errorf("models[] = %v, want [b:free]", sent)
+	}
+}
+
+// X-Fallback-Attempts counts every upstream call of a request, also those a
+// named model took before the strategy chain or its next provider answered.
+func TestChatCompletions_AttemptsOfANamedModel(t *testing.T) {
+	broken := func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
+	cases := []struct {
+		name, model string
+		alpha       http.HandlerFunc
+		want        string
+	}{
+		{"named model answers", "alpha/m", answers("alpha"), ""},
+		{"named model fails, the chain answers", "alpha/m", broken, "2"},
+		{"next provider of the named model answers", "m", broken, "2"},
+	}
+	for _, c := range cases {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, stream %v", c.name, stream), func(t *testing.T) {
+				alpha := httptest.NewServer(c.alpha)
+				defer alpha.Close()
+				beta := httptest.NewServer(answers("beta"))
+				defer beta.Close()
+				s := failoverProxy(t, alpha.URL, beta.URL, 5*time.Second, 0)
+				rec := post(s, fmt.Sprintf(`{"model":%q,"stream":%v,"messages":[{"role":"user","content":"hi"}]}`, c.model, stream))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status %d: %s", rec.Code, rec.Body)
+				}
+				if got := rec.Header().Get("X-Fallback-Attempts"); got != c.want {
+					t.Errorf("X-Fallback-Attempts = %q, want %q", got, c.want)
+				}
+			})
+		}
 	}
 }

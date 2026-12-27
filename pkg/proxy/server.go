@@ -85,9 +85,27 @@ func newCatalogSnapshot(cat *catalog.Catalog) *catalogSnapshot {
 // ARM boards this proxy targets.
 var upstreamClient = newUpstreamClient()
 
+// Both notice a network that has gone away, which nothing else reports. Vars
+// so tests can lower them.
+var (
+	// connectTimeout bounds the name lookup and the connection. A provider
+	// that takes longer is treated as unreachable.
+	connectTimeout = 5 * time.Second
+	// deadConnTimeout is how long an open HTTP/2 connection may be silent
+	// before it has to answer a ping, within half that time, or is replaced.
+	// After a change of Wi-Fi the old connections are dead but look open.
+	deadConnTimeout = 10 * time.Second
+)
+
+// upstreamResolver looks up the providers' names; nil is the system's
+// resolver. Tests replace it to stay off the network.
+var upstreamResolver *net.Resolver
+
 func newUpstreamClient() *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.MaxIdleConnsPerHost = 16
+	t.DialContext = (&net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second, Resolver: upstreamResolver}).DialContext
+	t.HTTP2 = &http.HTTP2Config{SendPingTimeout: deadConnTimeout, PingTimeout: deadConnTimeout / 2}
 	// No Client.Timeout: it would also bound reading the body and cut long
 	// streams. Each call is bounded by the provider timeout (until the first
 	// content chunk) and the request deadline instead.
@@ -420,7 +438,8 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		if cached := s.cache.Get(raw); cached != nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("X-Cache", "HIT")
-			w.Write(cached)
+			setRouteHeaders(w.Header(), &Response{UsedModel: cached.Model})
+			w.Write(cached.Body)
 			return
 		}
 	}
@@ -487,7 +506,8 @@ func (s *Server) serveDirectModel(w http.ResponseWriter, r *http.Request, conf *
 		ErrorLog:           conf.errorLog,
 	}
 
-	found := false
+	found, calls := false, 0
+	var silent silentCalls
 	est := estimateTokens(req.Messages)
 	var lastResp *Response
 	var lastErr error
@@ -515,6 +535,8 @@ func (s *Server) serveDirectModel(w http.ResponseWriter, r *http.Request, conf *
 		// Same path as the strategy chain: cooldowns, key slots, quotas,
 		// buildBody (max_tokens_cap, service_tier) and accounting.
 		res := chain.attempt(r.Context(), e.ProviderID, e.ModelID, chain.buildBody(e.ProviderID, raw, e.ModelID), est)
+		silent.note(chain, e.ProviderID, e.ModelID, res)
+		calls += res.calls
 		if res.err != nil {
 			if releaseGate != nil {
 				releaseGate()
@@ -524,6 +546,7 @@ func (s *Server) serveDirectModel(w http.ResponseWriter, r *http.Request, conf *
 		}
 		if res.outcome == outSuccess {
 			resp := res.resp
+			resp.Attempts = calls
 			if resp.stream != nil {
 				if releaseGate != nil {
 					resp.stream.onCloseLast(releaseGate)
@@ -535,10 +558,12 @@ func (s *Server) serveDirectModel(w http.ResponseWriter, r *http.Request, conf *
 				releaseGate()
 			}
 			if req.Stream {
+				setRouteHeaders(w.Header(), resp)
 				writeCompletionAsSSE(w, resp.Body)
 				return
 			}
 			copyUpstreamHeaders(w.Header(), resp.Header)
+			setRouteHeaders(w.Header(), resp)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(resp.StatusCode)
 			w.Write(resp.Body)
@@ -576,10 +601,18 @@ func (s *Server) serveDirectModel(w http.ResponseWriter, r *http.Request, conf *
 		writeError(w, status, "server_error", "upstream_error", detail)
 		return
 	}
-	// Model found but all direct attempts failed — fall back to strategy chain.
-	log.Printf("direct route: all providers failed for %q — falling back to strategy chain", req.Model)
+	// Model found but no direct attempt answered — fall back to strategy chain.
+	if calls > 0 {
+		log.Printf("direct route: all providers failed for %q — falling back to strategy chain", req.Model)
+	} else {
+		log.Printf("direct route: %q is resting or has no API key — using strategy chain", req.Model)
+	}
 	req.Model = ""
 	raw["model"] = ""
+	req.directCalls = calls
+	if len(silent.calls) > 0 {
+		req.direct = &silentCalls{calls: silent.calls} // the chain settles them
+	}
 	s.executeStrategyChain(w, r, conf, snap, req, raw)
 }
 
@@ -659,33 +692,35 @@ func (s *Server) executeStrategyChain(w http.ResponseWriter, r *http.Request, co
 		log.Printf("fallback chain exhausted: %v", err)
 		// A retryable error, not a fake completion: SDKs retry 503s and honour
 		// Retry-After, whereas a 200 would be taken as a real answer.
-		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(s.rateLimiter.EarliestRecovery())))
+		recovery := s.rateLimiter.EarliestRecovery()
+		msg := "All free providers are rate-limited or failing. Retry after the Retry-After interval."
+		if errors.Is(err, errOffline) {
+			recovery = time.Time{} // no cooldown says when the network is back
+			msg = "No provider answered and at least one could not be reached. Check the network connection of the machine the proxy runs on."
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(recovery)))
 		w.Header().Set("X-Proxy-Exhausted", "true")
-		writeError(w, http.StatusServiceUnavailable, "server_error", "all_providers_exhausted",
-			"All free providers are rate-limited or failing. Retry after the Retry-After interval.")
+		writeError(w, http.StatusServiceUnavailable, "server_error", "all_providers_exhausted", msg)
 		return
 	}
 
+	resp.Attempts += req.directCalls
 	if resp.stream != nil {
 		writeUpstreamStream(w, resp)
 		return
 	}
 	if req.Stream && resp.StatusCode == http.StatusOK {
-		if resp.UsedModel != "" {
-			w.Header().Set("X-Used-Model", resp.UsedModel)
-		}
+		setRouteHeaders(w.Header(), resp)
 		writeCompletionAsSSE(w, resp.Body)
 		return
 	}
 
 	if !req.Stream && resp.StatusCode == http.StatusOK && !resp.Truncated && cacheable(raw) {
-		s.cache.Set(raw, resp.Body)
+		s.cache.Set(raw, resp.Body, resp.UsedModel)
 	}
 
 	copyUpstreamHeaders(w.Header(), resp.Header)
-	if resp.UsedModel != "" {
-		w.Header().Set("X-Used-Model", resp.UsedModel)
-	}
+	setRouteHeaders(w.Header(), resp)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
 	w.Write(resp.Body)
