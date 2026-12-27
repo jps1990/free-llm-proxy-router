@@ -12,8 +12,8 @@ host=${1:?usage: cursor-tunnel.sh <hostname on your Cloudflare domain>}
 repo=$(cd "$(dirname "$0")/.." && pwd)
 port=${CURSOR_PROXY_PORT:-18787}
 name=${CURSOR_TUNNEL_NAME:-cursor-llm}
-version=2026.12.0 # linux amd64, checksum from the GitHub release
-sha=55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef
+version=2026.12.2 # linux amd64, checksum from the GitHub release
+sha=758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2
 export PATH="$HOME/.local/bin:$PATH"
 
 if ! command -v cloudflared >/dev/null; then

@@ -26,3 +26,9 @@ fi
 pnpm install --frozen-lockfile
 make test
 make build
+
+# cloudflared (tunnel) updates itself when it was installed in ~/.local/bin.
+# It exits with 11 after a successful update.
+if [ -x "$HOME/.local/bin/cloudflared" ]; then
+  "$HOME/.local/bin/cloudflared" update || [ $? -eq 11 ]
+fi

@@ -18,7 +18,7 @@ puis l'utiliser depuis Cursor. Aucune clé API n'est écrite ici.
 Toutes les commandes se lancent à la racine du dépôt.
 
 ```bash
-pnpm run up  # récupère les mises à jour, lance les tests et recompile les binaires
+pnpm run up  # récupère les mises à jour, lance les tests, recompile et met à jour cloudflared
 pnpm dev     # compile et démarre le proxy (127.0.0.1:8080 par défaut)
 pnpm start   # compile et démarre le routeur de production dans Docker
 pnpm audit:start   # 2e routeur Ollama-only sur 127.0.0.1:8090 (audit sécu local)
