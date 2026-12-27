@@ -8,12 +8,13 @@ L’agent OpenCode d’audit ne doit pas lire `~sunboom` (.ssh, `.env`, autres d
 |--------|------|
 | Utilisateur `free-llm-audit` | Pas de shell login, `$HOME=/var/lib/free-llm-audit` |
 | ACL POSIX | Lecture **rX** uniquement sur le dépôt cible ; écriture **rwX** seulement sur `audit-reports/` |
-| `iptables` + `ip6tables` (uid-owner) | Tout trafic sortant refusé sauf la boucle locale |
+| `iptables` (uid-owner, IPv6 doit être désactivé) | Tout trafic sortant refusé sauf la boucle locale |
 | Firejail | Durcissement (capacités, seccomp) ; **ne coupe pas le réseau** |
 | OpenCode `--standalone` | Pas le service OpenCode de ton compte perso |
 
-Les règles de pare-feu ne survivent pas à un redémarrage : relance le script
-d'installation, ou enregistre-les avec ton outil habituel.
+`audit-opencode.sh` lance lui-même l'installation avec `sudo` (utilisateur,
+pare-feu, lecture du dépôt visé). Les étapes ci-dessous ne servent qu'à la
+faire à la main. La lecture accordée couvre tout le dépôt, `.env` compris.
 
 ## Installation (une fois, root)
 
@@ -39,7 +40,7 @@ systemctl start ollama             # 127.0.0.1:11434
 AUDIT_USE_SANDBOX=1 ./scripts/audit-opencode.sh /home/sunboom/github/RaveQc-Mobile
 ```
 
-Sans utilisateur sandbox : `AUDIT_USE_SANDBOX=0` (déconseillé).
+Sans utilisateur sandbox : `AUDIT_USE_SANDBOX=0` (déconseillé, sans `--auto`).
 
 ## Vérifier l’isolation Internet
 

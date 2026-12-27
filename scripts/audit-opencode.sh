@@ -28,13 +28,22 @@ if ! curl -sf http://127.0.0.1:11434/ >/dev/null; then
 fi
 
 run_opencode() {
-  if [[ "$USE_SANDBOX" == "1" ]] && id free-llm-audit &>/dev/null; then
+  if [[ "$USE_SANDBOX" == "1" ]]; then
     "$SANDBOX_RUN" "$ROOT" "$OUT_DIR" -- "$AUDIT_HOME/bin/opencode" run --standalone --auto --archived "$@"
   else
-    command -v opencode >/dev/null || { echo "opencode introuvable (ou lance audit-sandbox-setup.sh)" | tee -a "$log"; return 1; }
-    opencode run --standalone --auto --archived "$@"
+    # Hors bac à sable : jamais de --auto, l'agent ne s'approuve pas lui-même.
+    command -v opencode >/dev/null || { echo "opencode introuvable" | tee -a "$log"; return 1; }
+    opencode run --standalone --archived "$@"
   fi
 }
+
+# Crée l'utilisateur au besoin et repose le pare-feu (perdu au redémarrage).
+# Si l'installation échoue, on s'arrête : rien ne tourne hors bac à sable.
+if [[ "$USE_SANDBOX" == "1" ]]; then
+  src="${OPENCODE_SRC:-$(command -v opencode || true)}"
+  [[ -n "$src" ]] || { echo "opencode introuvable" | tee -a "$log"; exit 1; }
+  sudo OPENCODE_SRC="$(readlink -f "$src")" "$REPO/scripts/audit-sandbox-setup.sh" "$ROOT"
+fi
 
 common="Audit **lecture seule** du dépôt. Utilise read/grep/bash pour explorer; **aucune modification** de fichiers. Rapport en français, findings avec chemins et sévérité."
 

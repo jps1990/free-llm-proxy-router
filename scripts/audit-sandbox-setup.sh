@@ -36,23 +36,30 @@ install -o "$AUDIT_USER" -g "$AUDIT_USER" -m 0640 \
 # Pare-feu par UID : loopback uniquement (Ollama 11434 + routeur audit 8090).
 UID_AUDIT="$(id -u "$AUDIT_USER")"
 IPT_COMMENT="free-llm-audit-localhost-only"
-# IPv4 et IPv6 : sans l'un des deux, l'utilisateur d'audit sortirait par là.
-for pair in "iptables 127.0.0.0/8" "ip6tables ::1/128"; do
-  read -r ipt lo <<<"$pair"
-  command -v "$ipt" >/dev/null || { echo "$ipt introuvable : isolation impossible" >&2; exit 1; }
-  accept=(OUTPUT -m owner --uid-owner "$UID_AUDIT" -d "$lo" -m comment --comment "$IPT_COMMENT" -j ACCEPT)
-  reject=(OUTPUT -m owner --uid-owner "$UID_AUDIT" -m comment --comment "$IPT_COMMENT" -j REJECT)
-  while "$ipt" -D "${accept[@]}" 2>/dev/null; do :; done
-  while "$ipt" -D "${reject[@]}" 2>/dev/null; do :; done
-  "$ipt" -I OUTPUT 1 "${accept[@]:1}"
-  "$ipt" -I OUTPUT 2 "${reject[@]:1}"
-done
+# Pas de règles IPv6 : ce montage suppose IPv6 désactivé. S'il est actif, on
+# refuse, sinon l'utilisateur d'audit sortirait par là.
+if [[ -e /proc/net/if_inet6 ]]; then
+  echo "IPv6 est actif : isolation incomplète, installation arrêtée." >&2
+  exit 1
+fi
+command -v iptables >/dev/null || { echo "iptables introuvable : isolation impossible" >&2; exit 1; }
+accept=(OUTPUT -m owner --uid-owner "$UID_AUDIT" -d 127.0.0.0/8 -m comment --comment "$IPT_COMMENT" -j ACCEPT)
+reject=(OUTPUT -m owner --uid-owner "$UID_AUDIT" -m comment --comment "$IPT_COMMENT" -j REJECT)
+while iptables -D "${accept[@]}" 2>/dev/null; do :; done
+while iptables -D "${reject[@]}" 2>/dev/null; do :; done
+iptables -I OUTPUT 1 "${accept[@]:1}"
+iptables -I OUTPUT 2 "${reject[@]:1}"
+
+# Lecture seule sur le dépôt à auditer, s'il est donné.
+if [[ -n "${1:-}" ]]; then
+  setfacl -R -m "u:${AUDIT_USER}:rX" -m "d:u:${AUDIT_USER}:rX" "$1"
+fi
 
 cat <<EOF
 OK: utilisateur $AUDIT_USER (uid $UID_AUDIT)
   HOME=$AUDIT_HOME
   OpenCode: $AUDIT_HOME/bin/opencode --standalone
-  Réseau: iptables/ip6tables uid-owner → loopback seulement (à relancer après un redémarrage)
+  Réseau: iptables uid-owner → loopback seulement (à relancer après un redémarrage)
 
 Accorde lecture sur un dépôt (ex. RaveQc-Mobile) :
   setfacl -R -m u:${AUDIT_USER}:rX -m d:u:${AUDIT_USER}:rX /chemin/vers/repo
