@@ -260,7 +260,8 @@ func auditScanCommand() *cobra.Command {
 	var root, proxyURL, ollamaURL, skillsDir, outDir, resumeDir, localURL string
 	var maxFiles int
 	var roles, overridesRaw []string
-	var noPassiveChecks, skipHeavy, skipOllama, jsonProgress bool
+	var noPassiveChecks, skipHeavy, skipOllama, jsonProgress, full bool
+	var exclude []string
 	scan := &cobra.Command{
 		Use:          "scan",
 		Short:        "Run sequential multi-model defensive security audit on a repo",
@@ -313,6 +314,8 @@ func auditScanCommand() *cobra.Command {
 				PassiveChecks:  !noPassiveChecks,
 				SkipHeavy:      skipHeavy,
 				MaxFiles:       maxFiles,
+				Exclude:        exclude,
+				Full:           full,
 				Roles:          roles,
 				ModelOverrides: overrides,
 				Progress:       progress,
@@ -337,6 +340,8 @@ func auditScanCommand() *cobra.Command {
 	scan.Flags().BoolVar(&noPassiveChecks, "no-passive-checks", false, "skip passive local checks (npm audit, tsc, expo-doctor, HTTP headers)")
 	scan.Flags().BoolVar(&skipHeavy, "skip-heavy", false, "skip heavy models (e.g. audit-deep / notmythos 27B) on low-RAM machines")
 	scan.Flags().IntVar(&maxFiles, "max-files", 35, "max prioritized files for deep code review stages")
+	scan.Flags().StringSliceVar(&exclude, "exclude", nil, "root-relative files or directories to leave out")
+	scan.Flags().BoolVar(&full, "full", false, "review every git-tracked file but Markdown, in large batches (needs large-context models)")
 	scan.Flags().StringSliceVar(&roles, "roles", nil, "subset of roles: triage,sast,crypto,redteam,deep,report")
 	scan.Flags().StringArrayVar(&overridesRaw, "model-override", nil, "override model/agent for a role (repeatable, e.g. --model-override sast=coding)")
 	scan.Flags().BoolVar(&jsonProgress, "json-progress", false, "emit newline-delimited JSON progress events to stdout")

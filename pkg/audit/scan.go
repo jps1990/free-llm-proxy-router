@@ -11,6 +11,15 @@ import (
 	"time"
 )
 
+// Limits of a Full scan.
+const (
+	fullMaxFiles       = 2000
+	fullMaxFileBytes   = 250 * 1024
+	fullBatchChars     = 300_000
+	fullSynthesisChars = 500_000
+	fullOutputTokens   = 8192
+)
+
 // ScanOptions controls a sequential multi-model defensive audit run.
 type ScanOptions struct {
 	Root          string
@@ -24,6 +33,11 @@ type ScanOptions struct {
 	PassiveChecks bool
 	SkipHeavy     bool
 	MaxFiles      int
+	// Exclude lists root-relative files or directories to leave out.
+	Exclude []string
+	// Full reviews every git-tracked file but Markdown, whole, in large batches. It needs
+	// models with a large context window.
+	Full bool
 	// Roles filters pipeline steps by Role.ID; empty = all.
 	Roles []string
 	// ModelOverrides optionally overrides the proxy model/agent sent per Role.ID
@@ -95,6 +109,9 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 	if opt.MaxFiles <= 0 {
 		opt.MaxFiles = 35
 	}
+	if opt.Full {
+		opt.MaxFiles = fullMaxFiles
+	}
 
 	root, err := filepath.Abs(opt.Root)
 	if err != nil {
@@ -134,6 +151,14 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 		if override, ok := opt.ModelOverrides[r.ID]; ok && strings.TrimSpace(override) != "" {
 			r.Agent = strings.TrimSpace(override)
 			r.Model = strings.TrimPrefix(strings.TrimSpace(override), "ollama-local/")
+		}
+		if opt.Full {
+			if r.Mode == "synthesis" {
+				r.ContextBudgetChars = fullSynthesisChars
+			} else {
+				r.ContextBudgetChars = fullBatchChars
+			}
+			r.MaxOutputTokens = fullOutputTokens
 		}
 		activeRoles = append(activeRoles, r)
 	}
@@ -220,7 +245,17 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 	saveStatus()
 
 	// Collect repo paths (Expo / WebApp prioritized, symlink-safe).
-	paths, err := CollectPaths(root, opt.MaxFiles)
+	collect := collectOptions{exclude: opt.Exclude, maxFileBytes: defaultMaxFileBytes}
+	maxSnippetBytes := 6 * 1024
+	var paths, tooLarge []string
+	if opt.Full {
+		collect.maxFileBytes, maxSnippetBytes = fullMaxFileBytes, fullMaxFileBytes
+		collect.skipMarkdown = true
+		collect.only, err = gitTracked(root)
+	}
+	if err == nil {
+		paths, tooLarge, err = collectPaths(root, opt.MaxFiles, collect)
+	}
 	if err != nil {
 		status.State = "error"
 		status.Error = err.Error()
@@ -271,6 +306,9 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 	}
 	reportLog.WriteString("\n" + passiveMD + "\n")
 
+	if len(tooLarge) > 0 {
+		reportLog.WriteString(fmt.Sprintf("- Fichiers non analysés (plus de %d Ko) : %s\n", collect.maxFileBytes/1024, strings.Join(tooLarge, ", ")))
+	}
 	manifest := strings.Join(paths, "\n")
 	analyzePaths := paths
 	if len(paths) > opt.MaxFiles {
@@ -299,7 +337,7 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 				allFindings = append(allFindings, extractFindings(role.ID, role.Model, out)...)
 				res.CompletedRoles = append(res.CompletedRoles, role.ID)
 				status.CompletedRoles = res.CompletedRoles
-				if role.ID == "triage" {
+				if role.ID == "triage" && !opt.Full {
 					if picked := pickPathsFromTriage(analyzePaths, out, opt.MaxFiles); len(picked) > 0 {
 						analyzePaths = picked
 					}
@@ -329,7 +367,7 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 		saveStatus()
 		emit(ProgressEvent{Type: "role_start", Role: role.ID, Model: role.Model, RunDir: runDir, Message: role.Title})
 
-		out, runErr := executeRole(ctx, cli, root, manifest, passiveMD, roleOutputs, analyzePaths, role, func(batch, total int) {
+		out, runErr := executeRole(ctx, cli, root, manifest, passiveMD, roleOutputs, analyzePaths, role, maxSnippetBytes, func(batch, total int) {
 			status.Batch = batch
 			status.TotalBatches = total
 			saveStatus()
@@ -369,7 +407,7 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 
 		res.CompletedRoles = append(res.CompletedRoles, role.ID)
 		status.CompletedRoles = res.CompletedRoles
-		if role.ID == "triage" {
+		if role.ID == "triage" && !opt.Full {
 			if picked := pickPathsFromTriage(analyzePaths, out, opt.MaxFiles); len(picked) > 0 {
 				analyzePaths = picked
 			}
@@ -406,6 +444,7 @@ func executeRole(
 	roleOutputs map[string]string,
 	analyzePaths []string,
 	role Role,
+	maxSnippetBytes int,
 	onBatch func(batch, total int),
 ) (string, error) {
 	budget := role.ContextBudgetChars
@@ -450,8 +489,8 @@ func executeRole(
 			codeBudget = 1500
 		}
 		maxSnippet := codeBudget - 128
-		if maxSnippet > 6*1024 {
-			maxSnippet = 6 * 1024
+		if maxSnippet > maxSnippetBytes {
+			maxSnippet = maxSnippetBytes
 		}
 		if maxSnippet < 512 {
 			maxSnippet = 512

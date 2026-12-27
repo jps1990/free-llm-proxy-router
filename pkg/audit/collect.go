@@ -5,6 +5,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -71,6 +72,52 @@ const defaultMaxFileBytes = 80 * 1024
 // CollectPaths walks root and returns relative paths worth sending to the models,
 // ranked so high-signal security/config/auth files appear first.
 func CollectPaths(root string, maxFiles int) ([]string, error) {
+	paths, _, err := collectPaths(root, maxFiles, collectOptions{maxFileBytes: defaultMaxFileBytes})
+	return paths, err
+}
+
+// collectOptions narrows or widens what collectPaths returns.
+type collectOptions struct {
+	exclude      []string        // root-relative files or directories to leave out
+	only         map[string]bool // when non-nil, only these root-relative files
+	maxFileBytes int64
+	skipMarkdown bool
+}
+
+// gitTracked lists the files git tracks under root, so that local untracked
+// files (service accounts, dumps) are never sent to a model.
+func gitTracked(root string) (map[string]bool, error) {
+	// The audited repository is untrusted: its config must not run programs
+	// (core.fsmonitor), and git gets none of our API keys.
+	cmd := exec.Command("git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+		"-c", "safe.bareRepository=explicit", "-C", root, "ls-files", "-z")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("listing git-tracked files under %s: %w", root, err)
+	}
+	set := map[string]bool{}
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p != "" {
+			set[p] = true
+		}
+	}
+	return set, nil
+}
+
+func excluded(rel string, exclude []string) bool {
+	for _, x := range exclude {
+		x = strings.Trim(filepath.ToSlash(x), "/")
+		if x != "" && (rel == x || strings.HasPrefix(rel, x+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+// collectPaths also returns the files left out only because they are too large.
+func collectPaths(root string, maxFiles int, opt collectOptions) ([]string, []string, error) {
+	var tooLarge []string
 	if maxFiles <= 0 {
 		maxFiles = 50
 	}
@@ -91,6 +138,9 @@ func CollectPaths(root string, maxFiles int) ([]string, error) {
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
+		if excluded(rel, opt.exclude) || (opt.only != nil && !opt.only[rel]) {
+			return nil
+		}
 		lowerRel := strings.ToLower(rel)
 		base := strings.ToLower(filepath.Base(rel))
 
@@ -101,7 +151,7 @@ func CollectPaths(root string, maxFiles int) ([]string, error) {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(rel))
-		if !includeExt[ext] && !includeExactFile[base] {
+		if (!includeExt[ext] && !includeExactFile[base]) || (opt.skipMarkdown && ext == ".md") {
 			return nil
 		}
 		// Never follow symlinks: a link named like a source file could point
@@ -110,7 +160,11 @@ func CollectPaths(root string, maxFiles int) ([]string, error) {
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || info.Size() > defaultMaxFileBytes {
+		if err != nil {
+			return nil
+		}
+		if info.Size() > opt.maxFileBytes {
+			tooLarge = append(tooLarge, rel)
 			return nil
 		}
 		paths = append(paths, rel)
@@ -120,7 +174,7 @@ func CollectPaths(root string, maxFiles int) ([]string, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	sort.SliceStable(paths, func(i, j int) bool {
@@ -135,7 +189,7 @@ func CollectPaths(root string, maxFiles int) ([]string, error) {
 	if len(paths) > limit {
 		paths = paths[:limit]
 	}
-	return paths, nil
+	return paths, tooLarge, nil
 }
 
 func priorityScore(rel string) int {

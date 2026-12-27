@@ -11,6 +11,7 @@
     "dev": "bash scripts/dev.sh",
     "tunnel": "bash scripts/cursor-tunnel.sh --existing-route ia.chatprout.com",
     "tunnel:keys": "bash scripts/cursor-keys.sh",
+    "audit:openrouter": "bash scripts/audit-openrouter.sh",
     "audit:start": "make build-proxy && ./bin/free-llm-proxy audit start",
     "audit:status": "./bin/free-llm-proxy audit status",
     "audit:skills": "./bin/free-llm-proxy audit skills",
