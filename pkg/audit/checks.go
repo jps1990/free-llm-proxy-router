@@ -270,11 +270,18 @@ func CheckLocalHTTP(ctx context.Context, rawURL string) (HTTPCheckResult, error)
 	return res, nil
 }
 
+// toolEnv is what external tools get: they run inside the audited repository,
+// so none of our API keys.
+func toolEnv() []string {
+	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+}
+
 func runBoundedCmd(ctx context.Context, dir string, timeout time.Duration, name string, args ...string) ([]byte, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, name, args...)
 	cmd.Dir = dir
+	cmd.Env = toolEnv()
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -425,6 +432,7 @@ func runLocalGitleaks(ctx context.Context, root string) string {
 	cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, bin, "detect", "--source", root, "--no-git", "--redact", "--no-banner", "--log-level", "error", "--report-format", "json", "--report-path", "-")
+	cmd.Env = toolEnv()
 	cmd.Dir = root
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout

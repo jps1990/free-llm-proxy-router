@@ -15,6 +15,9 @@ proxy:
       overrides:
         provider:
           data_collection: deny
+        # Par défaut Qwen4 réfléchit « high » et peut finir sans rien répondre.
+        reasoning:
+          effort: low
     audit-sast:
       model: openrouter/qwen/qwen4-35b-a3b
       defaults:
@@ -22,6 +25,8 @@ proxy:
       overrides:
         provider:
           data_collection: deny
+        reasoning:
+          effort: low
     audit-crypto:
       model: openrouter/qwen/qwen4-35b-a3b
       defaults:
@@ -29,6 +34,8 @@ proxy:
       overrides:
         provider:
           data_collection: deny
+        reasoning:
+          effort: low
     audit-redteam:
       model: openrouter/qwen/qwen4-35b-a3b
       defaults:
@@ -36,6 +43,8 @@ proxy:
       overrides:
         provider:
           data_collection: deny
+        reasoning:
+          effort: low
     audit-deep:
       model: openrouter/qwen/qwen4-35b-a3b
       defaults:
@@ -43,6 +52,8 @@ proxy:
       overrides:
         provider:
           data_collection: deny
+        reasoning:
+          effort: low
     audit-report:
       model: openrouter/qwen/qwen4-35b-a3b
       defaults:
@@ -50,6 +61,8 @@ proxy:
       overrides:
         provider:
           data_collection: deny
+        reasoning:
+          effort: low
 
 catalog:
   path: configs/catalog.audit-openrouter.json

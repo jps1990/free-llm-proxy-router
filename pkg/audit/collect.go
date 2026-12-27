@@ -90,8 +90,12 @@ func gitTracked(root string) (map[string]bool, error) {
 	// The audited repository is untrusted: its config must not run programs
 	// (core.fsmonitor), and git gets none of our API keys.
 	cmd := exec.Command("git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-		"-c", "safe.bareRepository=explicit", "-C", root, "ls-files", "-z")
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+		"-c", "safe.bareRepository=explicit", "-c", "protocol.allow=never",
+		"-c", "core.sshCommand=false", "-C", root, "ls-files", "-z")
+	// Listing files must never fetch: a partial clone would otherwise run the
+	// remote helper its config names.
+	cmd.Env = append(toolEnv(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=",
+		"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("listing git-tracked files under %s: %w", root, err)

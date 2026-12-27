@@ -17,7 +17,7 @@ const (
 	fullMaxFileBytes   = 250 * 1024
 	fullBatchChars     = 300_000
 	fullSynthesisChars = 500_000
-	fullOutputTokens   = 8192
+	fullOutputTokens   = 16000
 )
 
 // ScanOptions controls a sequential multi-model defensive audit run.
@@ -111,6 +111,9 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 	}
 	if opt.Full {
 		opt.MaxFiles = fullMaxFiles
+		// Passive checks run tools the repository supplies (tsc, expo-doctor) and
+		// report on files a full scan must not send (untracked, excluded).
+		opt.PassiveChecks = false
 	}
 
 	root, err := filepath.Abs(opt.Root)
@@ -273,12 +276,12 @@ func Run(ctx context.Context, opt ScanOptions) (RunResult, error) {
 	// Passive local pre-checks (reused on resume if already present).
 	passivePath := filepath.Join(runDir, "00-passive-checks.md")
 	passiveMD := ""
-	if opt.ResumeDir != "" {
+	if opt.ResumeDir != "" && !opt.Full {
 		if existing, rerr := os.ReadFile(passivePath); rerr == nil {
 			passiveMD = string(existing)
 		}
 	}
-	if passiveMD == "" {
+	if passiveMD == "" && !opt.Full {
 		emit(ProgressEvent{Type: "passive_checks", RunDir: runDir, Message: "Exécution des contrôles passifs locaux…"})
 		passiveRes, perr := RunPassiveChecks(ctx, PassiveCheckOptions{
 			Root:     root,
@@ -507,6 +510,10 @@ func executeRole(
 			}
 			user := fmt.Sprintf("%s\nLot %d/%d — Extraits de code:\n%s", prefixStr, i+1, len(batches), batch)
 			out, err := cli.Complete(ctx, role.Agent, role.SystemBrief, user, role.MaxOutputTokens)
+			// One bad answer (empty, provider hiccup) must not end a long run.
+			if err != nil && ctx.Err() == nil {
+				out, err = cli.Complete(ctx, role.Agent, role.SystemBrief, user, role.MaxOutputTokens)
+			}
 			if err != nil {
 				return "", fmt.Errorf("batch %d/%d: %w", i+1, len(batches), err)
 			}
