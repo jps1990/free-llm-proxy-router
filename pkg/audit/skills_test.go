@@ -91,9 +91,9 @@ func TestInstallSkills_SymlinksUserGlobalAndProtectsRealDirs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InstallSkills failed: %v", err)
 	}
-	// 7 audit-* skills x 2 targets (antigravity + claude) = 14 links.
-	if len(installed) != 16 {
-		t.Fatalf("installed %d links, want 16: %v", len(installed), installed)
+	// 9 audit-* skills x 2 targets (antigravity + claude) = 18 links.
+	if len(installed) != 18 {
+		t.Fatalf("installed %d links, want 18: %v", len(installed), installed)
 	}
 	for _, dir := range []string{
 		filepath.Join(home, ".gemini", "config", "skills", "audit-sast"),
